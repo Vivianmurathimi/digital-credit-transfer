@@ -28,6 +28,7 @@ const archiveRoutes = require('./routes/archive');
 const draftRoutes = require('./routes/drafts');
 const actingRoutes = require('./routes/acting');
 const adminStudentRoutes = require('./routes/adminStudents');
+const adminRosterRoutes = require('./routes/adminRoster');
 const adminCatalogueRoutes = require('./routes/adminCatalogue');
 const adminPeriodRoutes = require('./routes/adminPeriod');
 const adminPastSemesterRoutes = require('./routes/adminPastSemesters');
@@ -86,7 +87,8 @@ app.use('/api', adminAnalyticsRoutes); // analytics per semester (admin round Gr
 app.use('/api', adminPastSemesterRoutes); // closing the semester and Past semesters (admin round Group 6)
 app.use('/api', adminPeriodRoutes); // Close now, Reopen until, late access, the admin summary (admin round Group 5)
 app.use('/api', adminCatalogueRoutes); // semesters and the Neptun catalogue (admin round Group 4)
-app.use('/api', adminStudentRoutes); // allowed domains and students' programmes (admin round Group 3)
+app.use('/api', adminStudentRoutes); // allowed domains and students (admin round Group 3; user management Group 1: roster programmes)
+app.use('/api', adminRosterRoutes); // the student roster: import, by hand, access requests (user management Group 1)
 app.use('/api', adminOverviewRoutes); // the admin's per-programme overview (reviewer Group 7)
 app.use('/api', adminSharingRoutes); // sharing work between reviewers: assist, assign, distribute (round 2 Group 1)
 app.use('/api', committeeRoutes); // the committee (round 2 Group 2)

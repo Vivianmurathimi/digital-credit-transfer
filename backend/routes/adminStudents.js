@@ -5,24 +5,22 @@ const verifyToken = require('../middleware/verifyToken');
 const requireRole = require('../middleware/requireRole');
 const { requireIdParam } = require('../utils/validate');
 const sendError = require('../utils/sendError');
-const inTransaction = require('../utils/transaction');
-const notifyStudent = require('../utils/notifyStudent');
-const { addEvent } = require('../utils/applicationEvents');
 const { semesterEndedSql } = require('../utils/semesters');
 const { OPEN_STATUSES } = require('../utils/reviewers');
 const { normalizeDomain, isValidDomain } = require('../utils/domains');
+const { currentSemesterId } = require('../utils/roster');
 
 // Students and domains (admin round Group 3), superadmin only.
 // - Allowed domains: students may register only with an address from a listed domain.
-// - Students: search, and fix a student's programme. A change withdraws the student's open
-//   applications (pending, needs info; not in an ended semester) with reason PROGRAMME_CHANGED,
-//   recorded as admin, deletes the unsent draft (its courses belong to the old programme), and is
-//   recorded in student_programme_changes. Approved and rejected applications stay as they are.
+// - Students: search (accounts and students only on the roster), with their roster programmes.
+//   Since user management Group 1 a student's programmes are their roster rows: the admin edits
+//   them in routes/adminRoster.js (add by hand, remove a row, take it off this semester's list).
+//   The old "fix a student's programme" action is gone; its history (student_programme_changes,
+//   reason PROGRAMME_CHANGED on withdrawn applications) is kept and still listed.
 
 // Every route: superadmin only
 const adminOnly = [verifyToken, requireRole('superadmin')];
 
-const PROGRAMME_CHANGED = 'PROGRAMME_CHANGED';
 const MIN_SEARCH_LENGTH = 2;
 const MAX_SEARCH_LENGTH = 100;
 const SEARCH_LIMIT = 50;
@@ -81,7 +79,10 @@ router.delete('/admin/domains/:id', ...adminOnly, requireIdParam('id'), async (r
 // Students
 // ---------------------------------------------------------------------------------------------
 
-// GET /api/admin/students?q=: by name, email or Neptun code (at least 2 characters), at most 50
+// GET /api/admin/students?q=: by name, email or Neptun code (at least 2 characters), at most 50.
+// Students with an account AND students only on the roster (not registered yet), one entry per
+// Neptun code, each with their roster programmes (user management Group 1): which semester's list
+// each row was last on, and whether that is the current semester. currentSemester: that semester.
 router.get('/admin/students', ...adminOnly, async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     if (q.length < MIN_SEARCH_LENGTH || q.length > MAX_SEARCH_LENGTH) {
@@ -90,21 +91,52 @@ router.get('/admin/students', ...adminOnly, async (req, res) => {
     // LIKE wildcards in the search are taken literally
     const pattern = `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     try {
-        const { rows } = await pool.query(
-            `SELECT u.id, u.name, u.email, u.neptun_code, p.code AS programme_code, p.name_en, p.name_hu, p.name_de,
-                    (SELECT count(*)::int FROM applications a
-                     WHERE a.student_id = u.id AND a.status = ANY($2) AND NOT ${semesterEndedSql('a')}) AS open_count,
+        const semesterId = await currentSemesterId(pool);
+        const current = semesterId ? (await pool.query('SELECT id, name FROM semesters WHERE id = $1', [semesterId])).rows[0] : null;
+        const { rows: people } = await pool.query(
+            `WITH found AS (
+                 SELECT u.neptun_code FROM users u
+                 WHERE u.role = 'student' AND (u.name ILIKE $1 OR u.email ILIKE $1 OR u.neptun_code ILIKE $1)
+                 UNION
+                 SELECT r.neptun_code FROM student_roster r WHERE r.name ILIKE $1 OR r.email ILIKE $1 OR r.neptun_code ILIKE $1
+             ), on_roster AS (
+                 SELECT DISTINCT ON (r.neptun_code) r.neptun_code, r.name, r.email
+                 FROM student_roster r JOIN found f ON f.neptun_code = r.neptun_code
+                 ORDER BY r.neptun_code, r.updated_at DESC
+             )
+             SELECT f.neptun_code, u.id AS user_id, u.is_verified,
+                    COALESCE(u.name, o.name) AS name, COALESCE(u.email, o.email) AS email,
+                    CASE WHEN u.id IS NULL THEN 0 ELSE (SELECT count(*)::int FROM applications a
+                         WHERE a.student_id = u.id AND a.status = ANY($2) AND NOT ${semesterEndedSql('a')}) END AS open_count,
                     EXISTS (SELECT 1 FROM application_drafts dr WHERE dr.student_id = u.id) AS has_draft
-             FROM users u LEFT JOIN programmes p ON p.id = u.programme_id
-             WHERE u.role = 'student' AND (u.name ILIKE $1 OR u.email ILIKE $1 OR u.neptun_code ILIKE $1)
-             ORDER BY u.name, u.id LIMIT ${SEARCH_LIMIT}`,
+             FROM found f
+             LEFT JOIN users u ON u.neptun_code = f.neptun_code AND u.role = 'student'
+             LEFT JOIN on_roster o ON o.neptun_code = f.neptun_code
+             ORDER BY 4, f.neptun_code LIMIT ${SEARCH_LIMIT}`,
             [pattern, OPEN_STATUSES]
+        );
+        const { rows: programmes } = await pool.query(
+            `SELECT r.id AS roster_id, r.neptun_code, r.last_seen_semester_id, s.name AS last_seen_semester_name, r.source,
+                    p.id, p.code, p.name_hu, p.name_en, p.name_de, p.status,
+                    (SELECT count(*)::int FROM applications a JOIN users u ON u.id = a.student_id
+                     WHERE u.neptun_code = r.neptun_code AND u.role = 'student' AND a.programme_id = r.programme_id AND a.status = ANY($2)) AS open_count
+             FROM student_roster r
+             JOIN programmes p ON p.id = r.programme_id
+             LEFT JOIN semesters s ON s.id = r.last_seen_semester_id
+             WHERE r.neptun_code = ANY($1)
+             ORDER BY p.code`,
+            [people.map((p) => p.neptun_code), OPEN_STATUSES]
         );
         res.json({
             success: true,
-            students: rows.map(({ programme_code: code, name_en, name_hu, name_de, ...student }) => (
-                { ...student, programme: code ? { code, name_en, name_hu, name_de } : null }
-            )),
+            currentSemester: current || null,
+            students: people.map((person) => ({
+                ...person,
+                registered: person.user_id !== null,
+                programmes: programmes.filter((p) => p.neptun_code === person.neptun_code).map(({ neptun_code: _, ...p }) => ({
+                    ...p, current: !!semesterId && p.last_seen_semester_id === semesterId,
+                })),
+            })),
         });
     } catch (err) {
         console.error('❌ Student search error:', err.message);
@@ -137,73 +169,6 @@ router.get('/admin/students/:id/programme-changes', ...adminOnly, requireIdParam
     } catch (err) {
         console.error('❌ Programme change list error:', err.message);
         sendError(res, 500, 'SERVER_ERROR', 'Could not list the programme changes');
-    }
-});
-
-// "CS101 – Programming" for the email
-const courseLabel = (app) => {
-    const target = Array.isArray(app.target_courses) ? app.target_courses[0] : null;
-    const code = target?.course_code || app.target_course_code || '';
-    return target?.course_name ? `${code} – ${target.course_name}` : code;
-};
-
-// PUT /api/admin/students/:id/programme { programme_code }
-router.put('/admin/students/:id/programme', ...adminOnly, requireIdParam('id'), async (req, res) => {
-    const programmeCode = req.body?.programme_code;
-    if (typeof programmeCode !== 'string' || !programmeCode.trim()) {
-        return sendError(res, 400, 'INVALID_PROGRAMME', 'Choose a programme', { field: 'programme_code' });
-    }
-    try {
-        const result = await inTransaction(async (client) => {
-            // The student row is locked, so two changes at the same moment run one after the other
-            const student = (await client.query('SELECT id, role, programme_id FROM users WHERE id = $1 FOR UPDATE', [req.ids.id])).rows[0];
-            if (!student || student.role !== 'student') return { error: [404, 'STUDENT_NOT_FOUND', 'Student not found'] };
-            // Only an active programme (hidden ones take no students, admin round Group 4)
-            const programme = (await client.query("SELECT id, code, name_en, name_hu, name_de FROM programmes WHERE code = $1 AND status = 'active'", [programmeCode.trim()])).rows[0];
-            if (!programme) return { error: [400, 'INVALID_PROGRAMME', 'Unknown study programme', 'programme_code'] };
-            if (programme.id === student.programme_id) return { error: [400, 'SAME_PROGRAMME', 'The student is already in this programme', 'programme_code'] };
-            const from = student.programme_id
-                ? (await client.query('SELECT code, name_en, name_hu, name_de FROM programmes WHERE id = $1', [student.programme_id])).rows[0]
-                : null;
-
-            await client.query('UPDATE users SET programme_id = $2 WHERE id = $1', [student.id, programme.id]);
-
-            // Open applications of the old programme (not in an ended semester: those are read-only)
-            const withdrawn = (await client.query(
-                `UPDATE applications SET status = 'withdrawn', info_requested_at = NULL, info_deadline = NULL, info_reminder_sent_at = NULL
-                 WHERE student_id = $1 AND status = ANY($2) AND NOT ${semesterEndedSql()}
-                 RETURNING id, target_courses, target_course_code`,
-                [student.id, OPEN_STATUSES]
-            )).rows;
-            for (const app of withdrawn) {
-                await addEvent(client, {
-                    applicationId: app.id, kind: 'withdrawn', actorRole: 'admin', actorId: req.actor.id,
-                    status: 'withdrawn', reasonCode: PROGRAMME_CHANGED,
-                });
-            }
-
-            const draftRemoved = (await client.query('DELETE FROM application_drafts WHERE student_id = $1', [student.id])).rowCount > 0;
-            await client.query(
-                `INSERT INTO student_programme_changes (student_id, old_programme_id, new_programme_id, changed_by, withdrawn_count, draft_removed)
-                 VALUES ($1, $2, $3, $4, $5, $6)`,
-                [student.id, student.programme_id, programme.id, req.actor.id, withdrawn.length, draftRemoved]
-            );
-            return { studentId: student.id, from, to: programme, withdrawn, draftRemoved };
-        });
-        if (result.error) {
-            const [status, code, message, field] = result.error;
-            return sendError(res, status, code, message, { field });
-        }
-        res.json({ success: true, withdrawn: result.withdrawn.length, draftRemoved: result.draftRemoved });
-
-        // One email after saving (never blocks or fails the request)
-        notifyStudent(result.studentId, 'programmeChanged', {
-            fromProgramme: result.from, toProgramme: result.to,
-            withdrawn: result.withdrawn.map(courseLabel), draftRemoved: result.draftRemoved,
-        });
-    } catch (err) {
-        console.error('❌ Programme change error:', err.message);
-        sendError(res, 500, 'SERVER_ERROR', 'Could not change the programme');
     }
 });
 
