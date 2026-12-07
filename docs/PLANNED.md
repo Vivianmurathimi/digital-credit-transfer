@@ -29,7 +29,6 @@ Things deliberately left for later, with the reason and the round they belong to
 
 ## After the reviewer and admin rounds
 
-- **Drop `applications.pte_course_names`.** It is a text copy of `target_courses`, kept only because the reviewer screen, admin screen and term book still read it.
 - **Read notes from the history only.** `reviewer_note`, `student_resubmit_note` and `supplemental_files` duplicate what `application_events` records (Group 8), keeping only the latest of each. Once the reviewer screen, admin screen and term book read the history, they can be dropped.
 
 ## Group 3 (done)
@@ -72,7 +71,7 @@ Things deliberately left for later, with the reason and the round they belong to
 - ~~Staff linked to programmes: main and extra reviewers~~ **(done, Part B, migration 019).**
 - ~~Sharing work: assisting, assigning, distributing; main reviewer gone~~ **(done, Part C).**
 - ~~The timeline: review deadline, several semesters in progress, closing when everything is decided~~ **(done, Part D, migration 020).**
-- ~~Reviewer emails: daily summary instead of an email per event~~ **(done, Part E, migration 021).**
+- ~~Reviewer emails: daily summary instead of an email per event~~ **(done, Part E, migration 021).** Reviewers and committee members can switch their daily summary off (migration 031); reminders can't be.
 - ~~PDFs for reviewers and single-application PDFs~~ **(done, Part F).**
 
 ## Round 2 Group 2 (done): the committee
