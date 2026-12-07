@@ -174,6 +174,16 @@ const removeTestStudents = async () => {
     return rowCount;
 };
 
+// A test student on the roster (user management Group 1): registering needs the Neptun code and the
+// email on the same roster row. Stamped with the semester students apply to now. Removed with the
+// test students (removeTestStudents: by the test address).
+const addToRoster = async (neptunCode, name, email, programmeId) => pool.query(
+    `INSERT INTO student_roster (neptun_code, name, email, programme_id, last_seen_semester_id, source)
+     VALUES ($1, $2, lower($3), $4, ${SEMESTER_NOW}, 'manual')
+     ON CONFLICT ON CONSTRAINT student_roster_neptun_programme_key DO NOTHING`,
+    [neptunCode, name, email, programmeId]
+);
+
 // ---------- section 4r: temporary extra reviewers (deleted at the end, also after a crash) ----------
 const STAFF_TEST_PREFIX = 'staff-link-';
 const removeTestStaff = async () => {
@@ -1110,7 +1120,7 @@ const run = async () => {
             return rows[0].id;
         };
 
-        await expect('Register with an address from an unlisted domain', call('POST', 'register', { json: { name: 'Staff', email: `nobody.${Date.now()}@unlisted.invalid`, password: 'Whatever123' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
+        await expect('Register with an address from an unlisted domain', call('POST', 'register', { json: { neptun_code: 'ZZZ999', email: `nobody.${Date.now()}@unlisted.invalid`, password: 'Whatever123' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
 
         if (programmeOfA === programmeOfB) {
             skip('Reviewer sees only their own programme (applications, status, files)', 'students A and B are in the same programme');
@@ -1830,8 +1840,8 @@ const run = async () => {
         const invite = (json) => call('POST', 'users/invites', { token: S, json });
 
         // Nobody becomes staff by registering
-        await expect('Register from an unlisted (staff) domain', call('POST', 'register', { json: { name: 'X', email: `x-${stamp}@staff-unlisted.invalid`, password: 'LongEnough1' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
-        await expect('Register from a subdomain of a listed domain', call('POST', 'register', { json: { name: 'X', email: `x-${stamp}@sub.${TEST_STUDENT_DOMAIN}`, password: 'LongEnough1' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
+        await expect('Register from an unlisted (staff) domain', call('POST', 'register', { json: { neptun_code: 'ZZZ999', email: `x-${stamp}@staff-unlisted.invalid`, password: 'LongEnough1' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
+        await expect('Register from a subdomain of a listed domain', call('POST', 'register', { json: { neptun_code: 'ZZZ999', email: `x-${stamp}@sub.${TEST_STUDENT_DOMAIN}`, password: 'LongEnough1' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
         report((await pool.query('SELECT count(*)::int AS n FROM users WHERE email LIKE $1', [`x-${stamp}@%`])).rows[0].n === 0, 'No account was created by those registrations');
         await expect('The role-change route is gone', call('PUT', `users/${d.studentA.id}/role`, { token: S, json: { newRole: 'superadmin' } }), 404);
 
@@ -1967,12 +1977,17 @@ const run = async () => {
         await expect('Remove a domain with id "abc"', call('DELETE', 'admin/domains/abc', { token: S }), 400, 'INVALID_ID');
         await expect('Remove a domain that does not exist', call('DELETE', 'admin/domains/999999999', { token: S }), 404, 'DOMAIN_NOT_FOUND');
 
-        // Registration: only from a listed domain, always a student
+        // Registration: only from a listed domain, always a student; name and programme from the roster
         const neptun = `S${stamp.slice(-5).toUpperCase().padStart(5, 'X')}`.slice(0, 6).replace(/[^A-Z0-9]/g, 'X');
         const email = `domain-${stamp}${TEST_DOMAIN}`;
-        const registered = await call('POST', 'register', { json: { name: 'Domain Check Student', email, password: 'LongEnough1', neptun_code: neptun, programme_code: d.programmeCodes[0], role: 'superadmin', language: 'en' } });
-        const account = (await pool.query('SELECT id, role, programme_id FROM users WHERE email = $1', [email])).rows[0];
+        const programmeIdOf = async (code) => (await pool.query('SELECT id FROM programmes WHERE code = $1', [code])).rows[0].id;
+        await addToRoster(neptun, 'Domain Check Student', email, await programmeIdOf(d.programmeCodes[0]));
+        const registered = await call('POST', 'register', { json: { name: 'A Name Typed By Hand', email: email.toUpperCase(), password: 'LongEnough1', neptun_code: ` ${neptun.toLowerCase()} `, programme_code: d.programmeCodes[1] || 'NOPE', role: 'superadmin', language: 'en' } });
+        const account = (await pool.query('SELECT id, role, name, programme_id FROM users WHERE email = $1', [email])).rows[0];
         report(registered.status === 200 && account?.role === 'student', 'Register from a listed domain: a student (a "role" in the request is ignored)', `${registered.status} ${account?.role}`);
+        report(account?.name === 'Domain Check Student' && account.programme_id === null,
+            'The name comes from the roster (a typed one is ignored); users.programme_id is not written', `${account?.name} ${account?.programme_id}`);
+        await expect('The same Neptun code registers again', call('POST', 'register', { json: { email, password: 'LongEnough1', neptun_code: neptun } }), 409, 'ALREADY_REGISTERED');
 
         const listed = await domains();
         const testDomain = (listed.body?.domains || []).find((row) => row.domain === TEST_STUDENT_DOMAIN);
@@ -1980,7 +1995,7 @@ const run = async () => {
         await expect('Remove the test domain', call('DELETE', `admin/domains/${testDomain?.id}`, { token: S }), 200);
         addedTestDomain = false; // removed through the API; added back below
         const blocked = `domain2-${stamp}${TEST_DOMAIN}`;
-        await expect('Register after the domain was removed', call('POST', 'register', { json: { name: 'Late', email: blocked, password: 'LongEnough1', neptun_code: 'ZZZ998', programme_code: d.programmeCodes[0] } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
+        await expect('Register after the domain was removed', call('POST', 'register', { json: { email: blocked, password: 'LongEnough1', neptun_code: 'ZZZ998' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
         report((await pool.query('SELECT count(*)::int AS n FROM users WHERE email = $1', [blocked])).rows[0].n === 0, 'Nothing was created for the refused registration');
         await pool.query('UPDATE users SET is_verified = true WHERE id = $1', [account?.id || 0]);
         await expect('An existing account from the removed domain still logs in', call('POST', 'login', { json: { email, password: 'LongEnough1' } }), 200);
@@ -2132,8 +2147,8 @@ const run = async () => {
             catalogueBackup.hiddenProgrammes.push(d.studentA.programme_id);
             await expect('Hide student A\'s programme', call('PUT', `admin/programmes/${d.studentA.programme_id}/status`, { token: S, json: { status: 'hidden' } }), 200);
             const publicList = await call('GET', 'programmes');
-            report(!publicList.body.programmes.some((p) => p.code === codeOfA), 'A hidden programme is not offered at registration');
-            await expect('Register with a hidden programme', call('POST', 'register', { json: { name: 'Hidden', email: `hidden-${stamp}${TEST_DOMAIN}`, password: 'LongEnough1', neptun_code: 'ZZZ997', programme_code: codeOfA } }), 400, 'INVALID_PROGRAMME');
+            report(!publicList.body.programmes.some((p) => p.code === codeOfA), 'A hidden programme is not offered on the request-access form');
+            await expect('Request access for a hidden programme', call('POST', 'access-requests', { json: { name: 'Hidden', email: `hidden-${stamp}${TEST_DOMAIN}`, neptun_code: 'ZZZ997', programme_code: codeOfA } }), 400, 'INVALID_PROGRAMME');
             const status = await call('GET', 'settings/status', { token: A });
             report(status.body?.submission?.state === 'programme_hidden' && status.body.submission.canSubmit === false, 'Its students see that no new application is possible');
             const blocked = await call('POST', 'applications', { token: A, json: { target_course_ids: [courseOfA.id] } });
@@ -2188,7 +2203,7 @@ const run = async () => {
                 'Closed at once, with the reason shown to students', `${closed?.state}`);
             await expect('Submitting while closed (direct API call)', call('POST', 'applications', { token: A, json: {} }), 403, 'SUBMISSIONS_CLOSED');
             await expect('Saving a draft while closed', call('PUT', 'drafts/mine', { token: A, json: { version: 1, data: {} } }), 403, 'SUBMISSIONS_CLOSED');
-            await expect('Registering while closed (direct API call)', call('POST', 'register', { json: { name: 'Closed', email: `closed-${stamp}${TEST_DOMAIN}`, password: 'LongEnough1', neptun_code: 'ZZZ996', programme_code: d.programmeCodes[0] } }), 403, 'APPLICATIONS_CLOSED');
+            await expect('Registering while closed (direct API call)', call('POST', 'register', { json: { email: `closed-${stamp}${TEST_DOMAIN}`, password: 'LongEnough1', neptun_code: 'ZZZ996' } }), 403, 'APPLICATIONS_CLOSED');
             report((await call('GET', 'settings/period')).body?.period?.state === 'closed_by_admin', 'The registration page knows it is closed');
             await expect('Close now while already closed', call('POST', `admin/semesters/${sid}/close-now`, { token: S, json: {} }), 409, 'PERIOD_NOT_OPEN');
             report((await stateOf(R)) !== undefined, 'Reviewers keep working (their status still answers)');
@@ -2245,7 +2260,9 @@ const run = async () => {
             report(granted.status === 201 && result[lateEmail]?.ok === true && result['not-an-email']?.code === 'INVALID_EMAIL'
                 && result[`x-${stamp}@unlisted.invalid`]?.code === 'EMAIL_DOMAIN_NOT_ALLOWED' && result[d.reviewer.email]?.code === 'NOT_A_STUDENT_EMAIL',
             'Late access: granted (lowercased); bad address, unlisted domain and staff address each refused on their own', JSON.stringify(granted.body?.results));
-            const registered = await call('POST', 'register', { json: { name: 'Late Student', email: lateEmail.toUpperCase(), password: 'LongEnough1', neptun_code: `L${stamp.slice(-5).toUpperCase()}`.slice(0, 6).replace(/[^A-Z0-9]/g, 'X').padEnd(6, 'X'), programme_code: d.programmeCodes[0] } });
+            const lateNeptun = `L${stamp.slice(-5).toUpperCase()}`.slice(0, 6).replace(/[^A-Z0-9]/g, 'X').padEnd(6, 'X');
+            await addToRoster(lateNeptun, 'Late Student', lateEmail, (await pool.query('SELECT id FROM programmes WHERE code = $1', [d.programmeCodes[0]])).rows[0].id);
+            const registered = await call('POST', 'register', { json: { email: lateEmail.toUpperCase(), password: 'LongEnough1', neptun_code: lateNeptun } });
             report(registered.status === 200, 'With late access, registering while closed works (address matched without case)', `${registered.status} ${registered.code || ''}`);
             const lateStudent = (await pool.query('SELECT id FROM users WHERE email = $1', [lateEmail])).rows[0];
             if (lateStudent) {
@@ -4111,19 +4128,69 @@ const run = async () => {
     report(countries.status === 200 && Array.isArray(countries.body?.countries) && ['HU', 'AT', 'XK'].every((c) => countries.body.countries.includes(c))
         && countries.body.countries.every((c) => /^[A-Z]{2}$/.test(c)),
         'Country list is public, ISO codes only', `${countries.status}, ${countries.body?.countries?.length ?? 0} codes`);
-    // Student registrations below are all refused before anything is saved (no account, no email)
-    const newStudent = (extra) => ({ name: 'Security Check', email: `security-check-${Date.now()}${TEST_DOMAIN}`, password: 'x-Security-Check-1', programme_code: d.programmeCodes[0], ...extra });
-    await expect('Register student without Neptun code', call('POST', 'register', { json: newStudent({}) }), 400, 'INVALID_NEPTUN');
+    // Student registrations below are all refused before anything is saved (no account, no email).
+    // User management Group 1: only the Neptun code, email and password are read; the Neptun code
+    // AND the email must be on the same roster row(s), and a refusal never says which one was wrong.
+    const newStudent = (extra) => ({ email: `security-check-${Date.now()}${TEST_DOMAIN}`, password: 'x-Security-Check-1', ...extra });
+    await expect('Register student without Neptun code', call('POST', 'register', { json: newStudent({}) }), 400, 'MISSING_FIELDS');
     await expect('Register student with a 5-character Neptun code', call('POST', 'register', { json: newStudent({ neptun_code: 'ABC12' }) }), 400, 'INVALID_NEPTUN');
     await expect('Register student with symbols in the Neptun code', call('POST', 'register', { json: newStudent({ neptun_code: 'AB-12C' }) }), 400, 'INVALID_NEPTUN');
-    await expect('Register student with an unknown programme', call('POST', 'register', { json: newStudent({ neptun_code: 'ZZZ999', programme_code: 'NOPE' }) }), 400, 'INVALID_PROGRAMME');
-    await expect('Register student without a programme', call('POST', 'register', { json: newStudent({ neptun_code: 'ZZZ999', programme_code: undefined }) }), 400, 'INVALID_PROGRAMME');
-    await expect('Register with an email that is not text', call('POST', 'register', { json: { name: 'x', email: 123, password: 'x' } }), 400, 'MISSING_FIELDS');
-    if (d.studentA.neptun_code) {
-        // Lower case and spaces must not get around the duplicate check
-        await expect("Register student with someone else's Neptun code", call('POST', 'register', { json: newStudent({ neptun_code: ` ${d.studentA.neptun_code.toLowerCase()} ` }) }), 400, 'NEPTUN_TAKEN');
-    } else {
-        skip("Register student with someone else's Neptun code", 'student A has no Neptun code');
+    await expect('Register with an email that is not text', call('POST', 'register', { json: { neptun_code: 'ZZZ999', email: 123, password: 'x' } }), 400, 'MISSING_FIELDS');
+    {
+        const stamp = Date.now().toString(36).toUpperCase();
+        const rosterNeptun = `Q${stamp.slice(-5)}`;
+        const rosterEmail = `roster-reg-${stamp.toLowerCase()}${TEST_DOMAIN}`;
+        const programmeId = (await pool.query('SELECT id FROM programmes WHERE code = $1', [d.programmeCodes[0]])).rows[0].id;
+        await addToRoster(rosterNeptun, 'Roster Registration', rosterEmail, programmeId);
+        const unknownCode = await call('POST', 'register', { json: newStudent({ neptun_code: 'ZZZ999', email: rosterEmail }) });
+        const otherEmail = await call('POST', 'register', { json: newStudent({ neptun_code: rosterNeptun }) });
+        report(unknownCode.status === 400 && unknownCode.code === 'ROSTER_NO_MATCH' && otherEmail.status === 400 && otherEmail.code === 'ROSTER_NO_MATCH'
+            && unknownCode.body?.error === otherEmail.body?.error && !unknownCode.body?.field && !otherEmail.body?.field,
+        'Not on the list: a wrong Neptun code and a wrong email get the same answer, naming no field', `${unknownCode.code} / ${otherEmail.code}`);
+        report((await pool.query('SELECT count(*)::int AS n FROM users WHERE neptun_code = $1', [rosterNeptun])).rows[0].n === 0, 'Nothing was created for them');
+        if (d.studentA.neptun_code) {
+            // Lower case and spaces must not get around the one-account rule
+            const added = await pool.query(
+                `INSERT INTO student_roster (neptun_code, name, email, programme_id, source) VALUES ($1, 'Student A', $2, $3, 'manual')
+                 ON CONFLICT ON CONSTRAINT student_roster_neptun_programme_key DO NOTHING RETURNING id`,
+                [d.studentA.neptun_code, d.studentA.email, programmeId]
+            );
+            const onList = (await pool.query('SELECT 1 FROM student_roster WHERE neptun_code = $1 AND email = $2', [d.studentA.neptun_code, d.studentA.email])).rows.length > 0;
+            if (onList) {
+                await expect('Register a Neptun code that already has an account', call('POST', 'register', { json: newStudent({ neptun_code: ` ${d.studentA.neptun_code.toLowerCase()} `, email: d.studentA.email.toUpperCase() }) }), 409, 'ALREADY_REGISTERED');
+            } else {
+                skip('Register a Neptun code that already has an account', "student A's Neptun code is on the list with another email");
+            }
+            if (added.rows[0]) await pool.query('DELETE FROM student_roster WHERE id = $1', [added.rows[0].id]);
+        } else {
+            skip('Register a Neptun code that already has an account', 'student A has no Neptun code');
+        }
+
+        // Request access (logged out): checked on the server, one open request per email and per Neptun code
+        const ask = (json) => call('POST', 'access-requests', { json });
+        const reqNeptun = `P${stamp.slice(-5)}`;
+        const reqEmail = `request-${stamp.toLowerCase()}${TEST_DOMAIN}`;
+        const good = { neptun_code: ` ${reqNeptun.toLowerCase()} `, name: '  Request   Person ', email: reqEmail.toUpperCase(), programme_code: d.programmeCodes[0], message: 'I started this semester', language: 'de' };
+        await expect('Request access with nothing', ask({}), 400, 'MISSING_VALUE');
+        await expect('Request access with a bad Neptun code', ask({ ...good, neptun_code: 'AB' }), 400, 'INVALID_NEPTUN');
+        await expect('Request access without a name', ask({ ...good, name: '  ' }), 400, 'MISSING_VALUE');
+        await expect('Request access with a bad email', ask({ ...good, email: 'nope' }), 400, 'INVALID_EMAIL');
+        await expect('Request access from an unlisted domain', ask({ ...good, email: `x-${stamp.toLowerCase()}@unlisted.invalid` }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
+        await expect('Request access for an unknown programme', ask({ ...good, programme_code: 'NOPE' }), 400, 'INVALID_PROGRAMME');
+        await expect('Request access with a message that is not text', ask({ ...good, message: 42 }), 400, 'INVALID_MESSAGE');
+        await expect('Request access with a message that is too long', ask({ ...good, message: 'x'.repeat(1001) }), 400, 'MESSAGE_TOO_LONG');
+        await expect('Request access', ask(good), 201);
+        const saved = (await pool.query('SELECT id, neptun_code, name, email, status, language, message FROM access_requests WHERE email = $1', [reqEmail])).rows;
+        report(saved.length === 1 && saved[0].neptun_code === reqNeptun && saved[0].name === 'Request Person' && saved[0].status === 'open' && saved[0].language === 'de' && saved[0].message === 'I started this semester',
+            'The request is saved open, tidied (Neptun code upper case, email lower case), in its language', JSON.stringify(saved[0]));
+        const sameEmail = await ask({ ...good, neptun_code: `O${stamp.slice(-5)}` });
+        const sameNeptun = await ask({ ...good, email: `request-2-${stamp.toLowerCase()}${TEST_DOMAIN}` });
+        report(sameEmail.status === 409 && sameEmail.code === 'REQUEST_ALREADY_OPEN' && sameEmail.body.field === 'email'
+            && sameNeptun.status === 409 && sameNeptun.code === 'REQUEST_ALREADY_OPEN' && sameNeptun.body.field === 'neptun_code',
+        'A second open request with the same email or Neptun code is refused', `${sameEmail.code} ${sameEmail.body?.field} / ${sameNeptun.code} ${sameNeptun.body?.field}`);
+        await expect('The admin rejects it', call('POST', `admin/access-requests/${saved[0]?.id}/reject`, { token: S, json: { reason: 'Security check' } }), 200);
+        await expect('Once decided, a new request is possible', ask(good), 201);
+        await removeTestStudents(); // the roster rows and requests of these test addresses
     }
     const forgot = await call('POST', 'forgot-password', { json: { email: UNKNOWN_EMAIL } });
     report(forgot.status === 200 && forgot.body && forgot.body.success === true && forgot.body.message === FORGOT_MESSAGE,
@@ -4191,6 +4258,14 @@ const run = async () => {
     const overLimit = await call('POST', 'register', { json: {} });
     report(regReplies.every((r) => r.status === 400) && overLimit.status === 429 && overLimit.code === 'TOO_MANY_REQUESTS',
         `Register per IP: 429 TOO_MANY_REQUESTS after ${LIMITS.registerPerIp} attempts`, `${overLimit.status} ${overLimit.code || ''}`);
+
+    // Request access per IP (user management Group 1): empty requests (nothing is saved) until the limit, then 429
+    const askBefore = await countHits('access_request_ip', LOCAL_IP_HASHES);
+    const askReplies = [];
+    for (let i = 0; i < Math.max(LIMITS.accessRequestPerIp - askBefore, 0); i += 1) askReplies.push(await call('POST', 'access-requests', { json: {} }));
+    const askOver = await call('POST', 'access-requests', { json: {} });
+    report(askReplies.every((r) => r.status === 400) && askOver.status === 429 && askOver.code === 'TOO_MANY_REQUESTS',
+        `Request access per IP: 429 TOO_MANY_REQUESTS after ${LIMITS.accessRequestPerIp} requests`, `${askOver.status} ${askOver.code || ''}`);
 
     console.log(`\n${results.pass} passed, ${results.fail} failed, ${results.skip} skipped`);
     if (results.skip > 0) console.log('Skipped checks did NOT run: see the SKIP lines above for the reason.');

@@ -2,7 +2,8 @@ const crypto = require('crypto');
 const pool = require('../db');
 const { JWT_SECRET } = require('../config/jwt');
 
-// Limits for the public routes that send email (forgot password, register).
+// Limits for the public routes that send email or reach the admin (forgot password, register,
+// request access).
 // Counts live in PostgreSQL, so they survive a server restart and are shared by
 // every backend process. Any future public route that sends email (e.g. "resend
 // verification") must use takeSlot as well.
@@ -21,6 +22,8 @@ const LIMITS = {
     forgotPerEmail: readLimit('RATE_LIMIT_FORGOT_PER_EMAIL', 3),
     forgotPerIp: readLimit('RATE_LIMIT_FORGOT_PER_IP', 30),
     registerPerIp: readLimit('RATE_LIMIT_REGISTER_PER_IP', 30),
+    // The logged-out request for access (user management Group 1)
+    accessRequestPerIp: readLimit('RATE_LIMIT_ACCESS_REQUEST_PER_IP', 30),
 };
 
 // Addresses and IPs are stored only as an HMAC, so the table never lists what people typed.

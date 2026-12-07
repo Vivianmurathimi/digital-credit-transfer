@@ -103,7 +103,8 @@ router.put('/me/email-settings', verifyToken, async (req, res) => {
     }
 });
 
-// Study programmes for the registration form: public (no login), names in EN/HU/DE
+// Study programmes for the request-access form (user management Group 1; registration takes them
+// from the roster): public (no login), names in EN/HU/DE
 router.get('/programmes', async (req, res) => {
     try {
         // Only active programmes are offered (admin round Group 4: hidden ones are not)
