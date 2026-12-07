@@ -3,8 +3,9 @@
  *
  *   npm test
  *
- * Uses the database from backend/.env (run "npm run migrate" first). It adds its own test
- * applications and deletes them afterwards, together with their history; no email is sent
+ * Uses the database from backend/.env (run "npm run migrate" first). It adds its own temporary
+ * programme, student (@application-jobs-test.invalid) and test applications, and deletes them
+ * afterwards, together with their history; no real student is read or changed; no email is sent
  * (a fake notify function records them). Every run is limited to the test's own applications
  * (`only`, and `onlyDraftsOf` for drafts), so real applications and drafts are never touched; and the fake clock is 60 days in the future,
  * so a backend running its real jobs at the same time never touches the test applications.
@@ -58,16 +59,27 @@ const eventsOf = async (id) => (await pool.query('SELECT kind, actor_role, actor
 const noReminders = async () => { throw new Error('no reviewer reminder expected in this test'); };
 const emailsFor = (sent, id, type) => sent.filter((e) => e.data.applicationId === id && (!type || e.type === type));
 
+// Its own temporary programme and student (@application-jobs-test.invalid): never a real one
+let programmeId;
 before(async () => {
     if (process.env.NODE_ENV === 'production') throw new Error('Not on a production database');
-    student = (await pool.query("SELECT id, programme_id FROM users WHERE role = 'student' AND programme_id IS NOT NULL ORDER BY id LIMIT 1")).rows[0];
-    assert.ok(student, 'needs one student with a programme (npm run seed:dev)');
+    const tag = run.toUpperCase();
+    programmeId = (await pool.query(
+        "INSERT INTO programmes (code, name_hu, name_en, name_de, status) VALUES ($1, 'Zqj', 'Zqj', 'Zqj', 'hidden') RETURNING id", [`ZQJ${tag}`.slice(0, 20)]
+    )).rows[0].id;
+    student = (await pool.query(
+        `INSERT INTO users (name, email, password, role, is_verified, neptun_code, programme_id)
+         VALUES ('Application Jobs Test', $1, 'not-a-password-hash', 'student', true, $2, $3) RETURNING id, programme_id`,
+        [`jobs-${run}@application-jobs-test.invalid`, `J${tag.slice(-5)}`, programmeId]
+    )).rows[0];
 });
 
 after(async () => {
     // Deleting the applications also deletes their history (the only way events can be deleted)
     if (created.length) await pool.query('DELETE FROM applications WHERE id = ANY($1)', [created]);
     await removeFixtureCourses(pool); // their courses (migration 028), before programmes and semesters
+    if (student) await pool.query('DELETE FROM users WHERE id = $1', [student.id]);
+    if (programmeId) await pool.query('DELETE FROM programmes WHERE id = $1', [programmeId]);
     await pool.end();
 });
 
