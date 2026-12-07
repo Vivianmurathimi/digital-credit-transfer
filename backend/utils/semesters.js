@@ -1,3 +1,4 @@
+const { positiveInt } = require('./validate');
 
 // Semester helpers. Whether someone may register or submit is decided ONLY by
 // utils/applicationPeriod.js (admin round Group 5).
@@ -116,12 +117,12 @@ const committeeSoonSql = (sb, nowParam) =>
 const noActiveCoursesSql = (p, sem) =>
     `NOT EXISTS (SELECT 1 FROM courses c WHERE c.programme_id = ${p} AND c.semester_id = ${sem} AND c.status = 'active')`;
 
-// SQL: programme `p` is in use for semester `sem` (fixes, Overview notice): a registered student, or
-// an application in that semester (also from a student who has since changed programme). An unsent
-// draft always belongs to a registered student of the programme (drafts have no programme of their
-// own, and student accounts are never deactivated), so drafts are counted through their student.
+// SQL: programme `p` is in use for semester `sem` (fixes, Overview notice): a student on its roster
+// stamped with that semester (they may apply for it, user management Group 1), an unsent draft for
+// it (drafts name their programme since migration 032), or an application in that semester.
 const programmeInUseSql = (p, sem) => `(
-    EXISTS (SELECT 1 FROM users su WHERE su.programme_id = ${p} AND su.role = 'student')
+    EXISTS (SELECT 1 FROM student_roster sr WHERE sr.programme_id = ${p} AND sr.last_seen_semester_id = ${sem})
+    OR EXISTS (SELECT 1 FROM application_drafts sd WHERE sd.data->>'programme_id' = (${p})::text)
     OR EXISTS (SELECT 1 FROM applications sa WHERE sa.programme_id = ${p} AND sa.semester_id = ${sem}))`;
 
 // SQL: the Overview's "programmes with students but no courses this semester": no active course
@@ -129,7 +130,22 @@ const programmeInUseSql = (p, sem) => `(
 // table still shows its "No courses this semester" chip).
 const programmeMissesCoursesSql = (p, sem) => `(${noActiveCoursesSql(p, sem)} AND ${programmeInUseSql(p, sem)})`;
 
+/**
+ * The semester a file import goes into (the Neptun catalogue, the roster): setup or active; a closed
+ * one is read-only. lock: FOR UPDATE (inside a transaction).
+ * @returns {Promise<{ semester?: { id, name, status }, error?: [status, code, message, field] }>}
+ */
+const importSemester = async (db, value, { lock = false } = {}) => {
+    const id = positiveInt(value);
+    if (id === null) return { error: [400, 'INVALID_ID', 'Choose a semester', 'semester_id'] };
+    const semester = (await db.query(`SELECT id, name, status FROM semesters WHERE id = $1${lock ? ' FOR UPDATE' : ''}`, [id])).rows[0];
+    if (!semester) return { error: [404, 'SEMESTER_NOT_FOUND', 'Semester not found', 'semester_id'] };
+    if (semester.status === 'closed') return { error: [409, 'SEMESTER_CLOSED', 'A closed semester cannot be changed', 'semester_id'] };
+    return { semester };
+};
+
 module.exports = {
+    importSemester,
     noActiveCoursesSql, programmeInUseSql, programmeMissesCoursesSql,
     REVIEW_DAYS_DEFAULT, REVIEW_WARNING_DAYS, REVIEW_MARGIN_DAYS, reviewSoonSql,
     COMMITTEE_DAYS_DEFAULT, COMMITTEE_WARNING_DAYS, committeeSoonSql,

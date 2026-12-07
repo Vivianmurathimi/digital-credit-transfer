@@ -96,11 +96,14 @@ const readNeptunFile = (buffer) => {
 const programmeBlockers = async (db, programmeId, semesterId) => {
     const { rows } = await db.query(
         `SELECT
-            -- students of the programme, and staff ever linked to it (ended links are history too)
-            (SELECT count(*)::int FROM users WHERE programme_id = $1)
+            -- students on its roster (user management Group 1; every student with an account from
+            -- before the roster has a row too, migration 032), and staff ever linked to it (ended
+            -- links are history too)
+            (SELECT count(*)::int FROM student_roster WHERE programme_id = $1)
               + (SELECT count(*)::int FROM staff_programmes WHERE programme_id = $1) AS people,
             (SELECT count(*)::int FROM applications WHERE programme_id = $1) AS applications,
-            (SELECT count(*)::int FROM staff_invite_programmes WHERE programme_id = $1) AS invites,
+            (SELECT count(*)::int FROM staff_invite_programmes WHERE programme_id = $1)
+              + (SELECT count(*)::int FROM access_requests WHERE programme_id = $1) AS invites,
             (SELECT count(*)::int FROM student_programme_changes WHERE old_programme_id = $1 OR new_programme_id = $1) AS changes,
             (SELECT count(*)::int FROM courses WHERE programme_id = $1 AND semester_id IS DISTINCT FROM $2) AS other_semester_courses`,
         [programmeId, semesterId]
@@ -132,6 +135,8 @@ const courseUsageSql = `
 const REFUSED_BY = {
     staff_programmes_programme_id_fkey: 'HAS_PEOPLE',
     users_programme_id_fkey: 'HAS_PEOPLE',
+    student_roster_programme_id_fkey: 'HAS_PEOPLE',
+    access_requests_programme_id_fkey: 'HAS_RECORDS',
     applications_programme_id_fkey: 'HAS_APPLICATIONS',
     applications_target_course_id_fkey: 'COURSES_IN_USE',
     staff_invite_programmes_programme_id_fkey: 'HAS_RECORDS',

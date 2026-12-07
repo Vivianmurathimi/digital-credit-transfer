@@ -34,6 +34,7 @@ const minioClient = require('../minio');
 const { EVIDENCE_BUCKET, ARCHIVE_BUCKET } = require('../config/buckets');
 const { getFileOwner } = require('../utils/fileOwner');
 const bcrypt = require('bcryptjs');
+const ExcelJS = require('exceljs');
 const { getApplicationTermData } = require('../utils/getTermData');
 const { LIMITS, hashKey, normalizeEmail } = require('../utils/rateLimit');
 
@@ -161,6 +162,9 @@ const restoreReviewerAccess = async () => {
 // whose address ends in @security-check.invalid (Mailtrap catches it; no real student is emailed).
 const removeTestStudents = async () => {
     await pool.query('DELETE FROM late_access WHERE email LIKE $1', [`%${TEST_DOMAIN}`]);
+    // Section 4ai (user management Group 1): test roster rows and requests for access
+    await pool.query('DELETE FROM student_roster WHERE email LIKE $1', [`%${TEST_DOMAIN}`]);
+    await pool.query('DELETE FROM access_requests WHERE email LIKE $1', [`%${TEST_DOMAIN}`]);
     const { rows } = await pool.query("SELECT id FROM users WHERE role = 'student' AND email LIKE $1", [`%${TEST_DOMAIN}`]);
     if (rows.length === 0) return 0;
     const ids = rows.map((r) => r.id);
@@ -194,7 +198,7 @@ const removeSharingProgramme = async () => {
     await removeFixtureCourses(pool); // the fixtures' courses (migration 028) keep a programme from going
     await pool.query('DELETE FROM courses WHERE programme_id = ANY($1) AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.target_course_id = courses.id)', [ids]);
     // Nothing goes along with a programme any more (migration 029): its links and records first
-    for (const table of ['programme_aliases', 'reviewer_reminders', 'committee_reminders', 'staff_programmes', 'staff_invite_programmes']) {
+    for (const table of ['programme_aliases', 'reviewer_reminders', 'committee_reminders', 'staff_programmes', 'staff_invite_programmes', 'student_roster', 'access_requests']) {
         await pool.query(`DELETE FROM ${table} WHERE programme_id = ANY($1)`, [ids]);
     }
     await pool.query('DELETE FROM programmes WHERE id = ANY($1)', [ids]);
@@ -243,7 +247,7 @@ const restoreCatalogue = async () => {
         const codes = b.programmeCodes.splice(0);
         await pool.query('DELETE FROM applications WHERE programme_id IN (SELECT id FROM programmes WHERE code = ANY($1))', [codes]);
         await pool.query('DELETE FROM courses WHERE programme_id IN (SELECT id FROM programmes WHERE code = ANY($1))', [codes]);
-        for (const table of ['programme_aliases', 'reviewer_reminders', 'committee_reminders', 'staff_programmes', 'staff_invite_programmes']) {
+        for (const table of ['programme_aliases', 'reviewer_reminders', 'committee_reminders', 'staff_programmes', 'staff_invite_programmes', 'student_roster', 'access_requests']) {
             await pool.query(`DELETE FROM ${table} WHERE programme_id IN (SELECT id FROM programmes WHERE code = ANY($1))`, [codes]);
         }
         await pool.query('DELETE FROM programmes WHERE code = ANY($1)', [codes]);
@@ -1942,12 +1946,12 @@ const run = async () => {
         console.log(`(removed ${removed} temporary admin(s) and their invites)`);
     }
 
-    section('4m. Students and domains (admin round Group 3): allowed domains, registration, programme change');
+    section('4m. Students and domains (admin round Group 3): allowed domains, registration, search (the programme change is gone since user management Group 1)');
     {
         const stamp = Date.now().toString(36);
         const domains = () => call('GET', 'admin/domains', { token: S });
         const adminOnly = [['GET', 'admin/domains'], ['POST', 'admin/domains'], ['DELETE', 'admin/domains/1'], ['GET', 'admin/students?q=ab'],
-            ['GET', 'admin/students/1/programme-changes'], ['PUT', 'admin/students/1/programme']];
+            ['GET', 'admin/students/1/programme-changes']];
         for (const [method, path] of adminOnly) {
             await expect(`No token: ${method} /api/${path}`, call(method, path), 401, 'NO_TOKEN');
             await expect(`Student: ${method} /api/${path}`, call(method, path, { token: A, json: method === 'GET' ? undefined : {} }), 403, 'FORBIDDEN_ROLE');
@@ -1987,72 +1991,15 @@ const run = async () => {
         // Searching students
         await expect('Search with 1 character', call('GET', 'admin/students?q=a', { token: S }), 400, 'INVALID_SEARCH');
         const byNeptun = await call('GET', `admin/students?q=${neptun.toLowerCase()}`, { token: S });
-        report(byNeptun.status === 200 && byNeptun.body.students.some((st) => st.id === account?.id), 'Search finds the student by Neptun code', `${byNeptun.body?.students?.length}`);
+        report(byNeptun.status === 200 && byNeptun.body.students.some((st) => st.user_id === account?.id && st.registered), 'Search finds the student by Neptun code', `${byNeptun.body?.students?.length}`);
         const wildcard = await call('GET', `admin/students?q=${encodeURIComponent('%_')}`, { token: S });
         report(wildcard.status === 200 && wildcard.body.students.every((st) => `${st.name}${st.email}${st.neptun_code}`.includes('%_')), 'Search treats % and _ literally', `${wildcard.body?.students?.length}`);
         report((await call('GET', `admin/students?q=${encodeURIComponent(d.reviewer.email)}`, { token: S })).body?.students?.length === 0, 'Search lists students only (not reviewers)');
 
-        // Changing the programme
-        if (d.programmeCodes.length < 2 || !account) {
-            skip('Change a student\'s programme', 'needs two programmes and the registered test student');
-        } else {
-            const [fromCode, toCode] = d.programmeCodes;
-            const fromId = account.programme_id;
-            const current = (await pool.query(`SELECT ${SEMESTER_NOW} AS id`)).rows[0].id;
-            let seq = 0;
-            const app = async (status) => {
-                seq += 1;
-                const code = `SECM${stamp}${seq}`.toUpperCase();
-                const decided = status === 'approved';
-                return (await pool.query(
-                    `WITH fixture_course AS (INSERT INTO courses (programme_id, semester_id, course_code, course_name, credits, status) VALUES ($2, ($6)::int, ($4)::varchar, 'Fixture course (tests)', 3, 'hidden') ON CONFLICT ON CONSTRAINT courses_programme_semester_code_key DO UPDATE SET course_code = EXCLUDED.course_code RETURNING id) INSERT INTO applications (student_id, programme_id, institutions, target_courses, target_course_code, status, semester_id,
-                         final_grade, decided_by_role, decided_at, info_requested_at, info_deadline, committee_state, target_course_id)
-                     VALUES ($1, $2, '[]', $3, $4, $5::varchar, $6, CASE WHEN $7 THEN 4 END, CASE WHEN $7 THEN 'reviewer' END, CASE WHEN $7 THEN now() END,
-                             CASE WHEN $5::varchar = 'needs_info' THEN now() END, CASE WHEN $5::varchar = 'needs_info' THEN now() + interval '2 days' END, CASE WHEN ($5::varchar)::varchar IN ('approved', 'rejected') THEN 'before_committee' END, COALESCE((($3)::jsonb->0->>'course_id')::int, (SELECT id FROM fixture_course)))
-                     RETURNING id`,
-                    [account.id, fromId, JSON.stringify([{ course_code: code, course_name: 'Programme check', credits: 3 }]), code, status, current, decided]
-                )).rows[0].id;
-            };
-            const pending = await app('pending');
-            const waiting = await app('needs_info');
-            const approved = await app('approved');
-            await pool.query("INSERT INTO application_drafts (student_id, version, data) VALUES ($1, 1, '{}') ON CONFLICT (student_id) DO NOTHING", [account.id]);
-
-            const change = (json, id = account.id) => call('PUT', `admin/students/${id}/programme`, { token: S, json });
-            await expect('Change to the same programme', change({ programme_code: fromCode }), 400, 'SAME_PROGRAMME');
-            await expect('Change to an unknown programme', change({ programme_code: 'NOPE' }), 400, 'INVALID_PROGRAMME');
-            await expect('Change without a programme', change({}), 400, 'INVALID_PROGRAMME');
-            await expect("Change a reviewer's programme", change({ programme_code: toCode }, d.reviewer.id), 404, 'STUDENT_NOT_FOUND');
-            await expect('Change with id "abc"', call('PUT', 'admin/students/abc/programme', { token: S, json: { programme_code: toCode } }), 400, 'INVALID_ID');
-
-            const changed = await change({ programme_code: toCode });
-            report(changed.status === 200 && changed.body.withdrawn === 2 && changed.body.draftRemoved === true,
-                'Change the programme: 2 open applications withdrawn, draft removed', `${changed.status} ${changed.body?.withdrawn} ${changed.body?.draftRemoved}`);
-            const rows = (await pool.query('SELECT id, status, info_deadline, final_grade FROM applications WHERE id = ANY($1)', [[pending, waiting, approved]])).rows;
-            const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
-            report(byId[pending].status === 'withdrawn' && byId[waiting].status === 'withdrawn' && byId[waiting].info_deadline === null,
-                'Pending and needs-info are withdrawn (no reply deadline left for the deadline job)');
-            report(byId[approved].status === 'approved' && byId[approved].final_grade === 4, 'The approved application stays as it is');
-            const events = (await pool.query(
-                "SELECT application_id, actor_role, actor_id, reason_code, created_at FROM application_events WHERE application_id = ANY($1) AND kind = 'withdrawn'", [[pending, waiting]]
-            )).rows;
-            report(events.length === 2 && events.every((e) => e.actor_role === 'admin' && e.actor_id === d.admin.id && e.reason_code === 'PROGRAMME_CHANGED' && e.created_at),
-                'Each withdrawal is recorded as admin, with the admin\'s id, date and reason PROGRAMME_CHANGED');
-            report((await pool.query('SELECT count(*)::int AS n FROM application_drafts WHERE student_id = $1', [account.id])).rows[0].n === 0, 'The unsent draft is deleted');
-            const history = await call('GET', `admin/students/${account.id}/programme-changes`, { token: S });
-            const last = history.body?.changes?.[0];
-            report(history.status === 200 && last?.old_programme?.code === fromCode && last?.new_programme?.code === toCode && last.withdrawn_count === 2 && last.draft_removed && last.changed_by_name,
-                'The change is recorded: who, old and new programme, date', `${last?.old_programme?.code} -> ${last?.new_programme?.code}`);
-            report(await pool.query('UPDATE student_programme_changes SET withdrawn_count = 0 WHERE student_id = $1', [account.id]).then(() => false, () => true),
-                'The change record cannot be edited');
-            const T = tokenFor({ id: account.id, role: 'student' });
-            const me = await call('GET', 'me', { token: T });
-            report(me.status === 200 && me.body.user.programme?.code === toCode, "The student's profile shows the new programme", `${me.body?.user?.programme?.code}`);
-            const mine = await call('GET', 'applications/mine', { token: T });
-            const shown = (mine.body?.applications || []).find((a) => a.id === pending);
-            report(shown?.status === 'withdrawn' && shown?.decision_reason === 'PROGRAMME_CHANGED' && shown?.decided_by === 'admin',
-                'My Status shows the withdrawn application with its reason', `${shown?.status} ${shown?.decision_reason}`);
-        }
+        // The old "fix a student's programme" action is gone (user management Group 1: the roster
+        // decides a student's programmes); its history is still listed
+        await expect('The old programme change route is gone', call('PUT', `admin/students/${account?.id || 1}/programme`, { token: S, json: { programme_code: d.programmeCodes[0] } }), 404);
+        await expect('The history of earlier programme changes is still listed', call('GET', `admin/students/${account?.id || 1}/programme-changes`, { token: S }), 200);
 
         const removed = await removeTestStudents();
         console.log(`(removed ${removed} temporary student(s) with their applications and programme changes)`);
@@ -3668,15 +3615,23 @@ const run = async () => {
                 report((await chip()) === true, 'The Programmes table marks it: no courses this semester');
 
                 const neptun = `N${stamp.slice(-5)}`.replace(/[^A-Z0-9]/g, 'X').padEnd(6, 'X').slice(0, 6);
+                // users.programme_id no longer counts (user management Group 1): the roster does
+                const email = `nocourses-${stamp}${TEST_DOMAIN}`.toLowerCase();
                 const studentId = (await pool.query(
                     `INSERT INTO users (name, email, password, role, is_verified, neptun_code, programme_id)
                      VALUES ('Security Check No Courses', $1, 'not-a-password-hash', 'student', true, $2, $3) RETURNING id`,
-                    [`nocourses-${stamp}${TEST_DOMAIN}`.toLowerCase(), neptun, programmeId]
+                    [email, neptun, programmeId]
                 )).rows[0].id;
-                await counted(1, 'With a registered student it is counted');
-                // The student moves to another programme; an application of this programme still counts
-                await pool.query('UPDATE users SET programme_id = $2 WHERE id = $1', [studentId, d.studentA.programme_id]);
-                await counted(0, 'Without students, applications or drafts it is not counted');
+                await counted(0, 'An account\'s old programme field does not count (only the roster does)');
+                await pool.query(
+                    `INSERT INTO student_roster (neptun_code, name, email, programme_id, last_seen_semester_id, source)
+                     VALUES ($1, 'Security Check No Courses', $2, $3, $4, 'manual')`,
+                    [neptun, email, programmeId, semesterId]
+                );
+                await counted(1, 'With a student on its roster for that semester it is counted');
+                // Still on its roster, but not in that semester's list; an application of this programme still counts
+                await pool.query('UPDATE student_roster SET last_seen_semester_id = NULL WHERE neptun_code = $1 AND programme_id = $2', [neptun, programmeId]);
+                await counted(0, 'Without students for that semester, applications or drafts it is not counted');
                 await pool.query(
                     `WITH fixture_course AS (INSERT INTO courses (programme_id, semester_id, course_code, course_name, credits, status) VALUES ($2, ($3)::int, ('NC0')::varchar, 'Fixture course (tests)', 3, 'hidden') ON CONFLICT ON CONSTRAINT courses_programme_semester_code_key DO UPDATE SET course_code = EXCLUDED.course_code RETURNING id) INSERT INTO applications (student_id, programme_id, institutions, target_courses, target_course_code, status, semester_id, target_course_id)
                      VALUES ($1, $2, '[]', '[{"course_code":"NC0","course_name":"No courses"}]', 'NC0', 'pending', $3, COALESCE((('[{"course_code":"NC0","course_name":"No courses"}]')::jsonb->0->>'course_id')::int, (SELECT id FROM fixture_course)))`,
@@ -3970,6 +3925,169 @@ const run = async () => {
         } finally {
             const removed = await removeSharingProgramme();
             console.log(`(removed the temporary email-settings programme (${removed}) and its people)`);
+        }
+    }
+
+    section('4ai. The student roster (user management Group 1): import, by hand, the Students search, requests for access; superadmin only');
+    {
+        const stamp = Date.now().toString(36).toUpperCase();
+        const code = `${SHARING_PROGRAMME_PREFIX}R${stamp}`.slice(0, 20);
+        const unknown = `ZQK${stamp}`.slice(0, 20);
+        const nep = (n) => `R${stamp.slice(-3)}${String(n).padStart(2, '0')}`;
+        const mail = (key) => `roster-${key}-${stamp.toLowerCase()}${TEST_DOMAIN}`;
+        const semesterId = (await pool.query(`SELECT ${SEMESTER_NOW} AS id`)).rows[0].id;
+
+        const routes = [['POST', 'admin/roster/students'], ['DELETE', 'admin/roster/1'], ['POST', 'admin/roster/1/unstamp'],
+            ['GET', 'admin/access-requests'], ['POST', 'admin/access-requests/1/approve'], ['POST', 'admin/access-requests/1/reject']];
+        for (const [method, path] of routes) {
+            await expect(`No token: ${method} /api/${path}`, call(method, path), 401, 'NO_TOKEN');
+            await expect(`Student: ${method} /api/${path}`, call(method, path, { token: A, json: method === 'GET' ? undefined : {} }), 403, 'FORBIDDEN_ROLE');
+            await expect(`Reviewer: ${method} /api/${path}`, call(method, path, { token: R, json: method === 'GET' ? undefined : {} }), 403, 'FORBIDDEN_ROLE');
+        }
+        await expect('No token: roster preview', callForm('admin/roster/preview', {}), 401, 'NO_TOKEN');
+        await expect('Reviewer: roster preview', callForm('admin/roster/preview', { token: R, file: 'x' }), 403, 'FORBIDDEN_ROLE');
+        await expect('Student: roster import', callForm('admin/roster/import', { token: A, file: 'x' }), 403, 'FORBIDDEN_ROLE');
+
+        if (!semesterId) {
+            skip('The student roster', 'no semester students apply to');
+        } else {
+            try {
+                const programmeId = (await pool.query(
+                    "INSERT INTO programmes (code, name_hu, name_en, name_de) VALUES ($1, 'Névsor', 'Roster', 'Liste') RETURNING id", [code]
+                )).rows[0].id;
+                const csv = (rows) => ['neptun_code;name;email;programme_code', ...rows.map((r) => r.join(';'))].join('\n');
+                const preview = (file, answers = null, fileName = 'list.csv') => callForm('admin/roster/preview', {
+                    token: S, fields: { semester_id: semesterId, ...(answers ? { answers: JSON.stringify(answers) } : {}) }, file, fileName,
+                });
+                const importFile = (file, hash, answers = null, fileName = 'list.csv') => callForm('admin/roster/import', {
+                    token: S, fields: { semester_id: semesterId, hash, ...(answers ? { answers: JSON.stringify(answers) } : {}) }, file, fileName,
+                });
+
+                // The file
+                await expect('Preview without a file', callForm('admin/roster/preview', { token: S, fields: { semester_id: semesterId } }), 400, 'NO_FILE');
+                await expect('Preview without a semester', callForm('admin/roster/preview', { token: S, file: csv([]) }), 400, 'INVALID_ID');
+                const missing = await preview('neptun;name\nABC123;A');
+                report(missing.status === 400 && missing.code === 'MISSING_COLUMNS' && (missing.body?.columns || []).includes('email'),
+                    'A file without the email column is refused, the column named', `${missing.status} ${missing.code}`);
+                await expect('Answers that are not JSON', callForm('admin/roster/preview', { token: S, fields: { semester_id: semesterId, answers: 'nope' }, file: csv([]) }), 400, 'INVALID_ANSWER');
+                await expect('The old .xls format', preview(Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(64)]), null, 'list.xls'), 400, 'XLS_NOT_SUPPORTED');
+
+                // An unknown programme stops it; answered, the .xlsx preview is grouped by programme
+                const rows = [[nep(1), 'Roster One', mail('one'), code], [nep(2), 'Roster Two', mail('two'), unknown]];
+                const first = await preview(csv(rows));
+                report(first.status === 200 && first.body.preview.ready === false && first.body.preview.programmes.find((g) => g.code === unknown)?.kind === 'unknown',
+                    'An unknown programme stops the preview and asks', `${first.status} ${first.body?.preview?.ready}`);
+                await expect('Import while a programme is unanswered', importFile(csv(rows), first.body?.preview?.hash), 409, 'PROGRAMME_DECISION_NEEDED');
+                await expect('Import another file than the one previewed', importFile(csv(rows), 'not-the-hash'), 409, 'PREVIEW_MISMATCH');
+                const answers = { [unknown]: { id: programmeId } };
+                const workbook = new ExcelJS.Workbook();
+                const sheet = workbook.addWorksheet('Hallgatók');
+                sheet.addRow(['Neptun kód', 'Név', 'E-mail', 'Szak kód']);
+                rows.forEach((r) => sheet.addRow(r));
+                const xlsx = Buffer.from(await workbook.xlsx.writeBuffer());
+                const ready = await preview(xlsx, answers, 'list.xlsx');
+                const group = ready.body?.preview?.groups?.[0];
+                report(ready.status === 200 && ready.body.preview.ready && ready.body.preview.format === 'xlsx' && group?.programme?.id === programmeId && group.newRows.length === 2,
+                    'The .xlsx preview, grouped by programme: 2 new rows', `${ready.status} ${group?.newRows?.length}`);
+                report(ready.status === 200 && !('plan' in ready.body.preview), 'The preview never carries the saving plan');
+                const imported = await importFile(xlsx, ready.body?.preview?.hash, answers, 'list.xlsx');
+                report(imported.status === 200 && imported.body.summary.added === 2 && imported.body.summary.aliasesSaved === 1,
+                    'Import: 2 rows added, the unknown code saved as the programme\'s other code', `${imported.status} ${JSON.stringify(imported.body?.summary)}`);
+                const saved = (await pool.query('SELECT last_seen_semester_id, source FROM student_roster WHERE programme_id = $1', [programmeId])).rows;
+                report(saved.length === 2 && saved.every((r) => r.last_seen_semester_id === semesterId && r.source === 'import'), 'Both rows stamped with the semester');
+                const again = await preview(xlsx, null, 'list.xlsx');
+                report(again.body?.preview?.ready === true && again.body.preview.totals.seenAgain === 2 && again.body.preview.totals.added === 0,
+                    'The same file again: only seen again; the code now matches by itself', JSON.stringify(again.body?.preview?.totals));
+
+                // Neptun wins, through the route
+                const account = (await pool.query(
+                    "INSERT INTO users (name, email, password, role, is_verified, neptun_code) VALUES ('Roster One', $1, 'not-a-password-hash', 'student', true, $2) RETURNING id",
+                    [mail('one'), nep(1)]
+                )).rows[0];
+                const moved = csv([[nep(1), 'Roster One Renamed', mail('one-new'), code]]);
+                const movedPreview = await preview(moved);
+                report(movedPreview.body?.preview?.accountChanges?.[0]?.userId === account.id, 'The preview shows the account whose email changes');
+                const movedImport = await importFile(moved, movedPreview.body?.preview?.hash);
+                const after = (await pool.query('SELECT name, email, is_verified FROM users WHERE id = $1', [account.id])).rows[0];
+                report(movedImport.status === 200 && movedImport.body.summary.emailsChanged === 1 && after.email === mail('one-new') && after.name === 'Roster One Renamed' && after.is_verified === true,
+                    'Neptun wins: the login email and name follow the file, still verified', `${movedImport.status} ${after.email}`);
+
+                // By hand
+                const byHand = (json) => call('POST', 'admin/roster/students', { token: S, json });
+                const walkIn = { neptun_code: nep(3).toLowerCase(), name: 'Walk In', email: mail('walkin').toUpperCase(), programme_id: programmeId };
+                await expect('By hand: a new student', byHand(walkIn), 201);
+                const twice = await byHand(walkIn);
+                report(twice.status === 200 && twice.body.outcome === 'seen_again', 'By hand again: only seen again', `${twice.status} ${twice.body?.outcome}`);
+                await expect('By hand: another email than the student already has', byHand({ ...walkIn, email: mail('walkin-other') }), 409, 'EMAIL_DIFFERS_FROM_EXISTING');
+                await expect("By hand: another account's email", byHand({ ...walkIn, neptun_code: nep(4), email: mail('one-new') }), 409, 'EMAIL_TAKEN_BY_ACCOUNT');
+                await expect('By hand: a domain not on the list', byHand({ ...walkIn, neptun_code: nep(4), email: `x-${stamp.toLowerCase()}@not-listed.invalid` }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
+                await expect('By hand: a bad Neptun code', byHand({ ...walkIn, neptun_code: 'AB' }), 400, 'INVALID_NEPTUN');
+                await expect('By hand: an unknown programme', byHand({ ...walkIn, programme_id: 999999999 }), 404, 'PROGRAMME_NOT_FOUND');
+                await expect('By hand: nothing sent', call('POST', 'admin/roster/students', { token: S }), 400, 'MISSING_VALUE');
+
+                // The Students search: also students only on the roster; editing their rows
+                const search = await call('GET', `admin/students?q=${nep(3).toLowerCase()}`, { token: S });
+                const walk = (search.body?.students || []).find((st) => st.neptun_code === nep(3));
+                const row = walk?.programmes?.[0];
+                report(search.status === 200 && walk?.registered === false && walk.user_id === null && row?.id === programmeId && row.current === true && search.body.currentSemester?.id === semesterId,
+                    'The Students search finds a student only on the roster, with the programme on this semester\'s list', `${search.status} ${walk?.registered} ${row?.current}`);
+                const hit = ((await call('GET', `admin/students?q=${nep(1)}`, { token: S })).body?.students || []).find((st) => st.neptun_code === nep(1));
+                report(hit?.registered === true && hit.user_id === account.id && hit.email === mail('one-new'), 'A registered student is found with their account');
+                await expect("Take a row off this semester's list", call('POST', `admin/roster/${row?.roster_id}/unstamp`, { token: S }), 200);
+                await expect('Take it off again', call('POST', `admin/roster/${row?.roster_id}/unstamp`, { token: S }), 409, 'NOT_STAMPED_THIS_SEMESTER');
+                await expect('Remove the row', call('DELETE', `admin/roster/${row?.roster_id}`, { token: S }), 200);
+                await expect('Remove it again', call('DELETE', `admin/roster/${row?.roster_id}`, { token: S }), 404, 'ROSTER_ROW_NOT_FOUND');
+                await expect('Remove a row with id "abc"', call('DELETE', 'admin/roster/abc', { token: S }), 400, 'INVALID_ID');
+                const ownRow = (await pool.query('SELECT id FROM student_roster WHERE neptun_code = $1', [nep(1)])).rows[0];
+                await expect("Remove a registered student's row", call('DELETE', `admin/roster/${ownRow?.id}`, { token: S }), 200);
+                report((await pool.query('SELECT count(*)::int AS n FROM users WHERE id = $1 AND deactivated_at IS NULL', [account.id])).rows[0].n === 1,
+                    'Removing roster rows never touches the account');
+
+                // Requests for access (sent while logged out: the public form comes with registration)
+                const openCount = async () => (await call('GET', 'admin/summary', { token: S })).body?.summary?.accessRequests;
+                const before = await openCount();
+                const request = async (key, neptunCode) => (await pool.query(
+                    `INSERT INTO access_requests (neptun_code, name, email, programme_id, message, language)
+                     VALUES ($1, $2, $3, $4, 'Please add me', 'en') RETURNING id`,
+                    [neptunCode, `Request ${key}`, mail(`req-${key}`), programmeId]
+                )).rows[0].id;
+                const r1 = await request('one', nep(5));
+                const r2 = await request('two', nep(6));
+                const r3 = await request('three', nep(2)); // nep(2) is on the list with another email
+                report(await openCount() === before + 3, 'The admin summary counts the open requests (the Students badge)', `${before} -> ${await openCount()}`);
+                const queue = await call('GET', 'admin/access-requests', { token: S });
+                report(queue.status === 200 && [r1, r2, r3].every((id) => queue.body.requests.some((r) => r.id === id)), 'The queue lists the open requests');
+                report((queue.body?.requests || []).find((r) => r.id === r3)?.neptun_on_roster === true, 'The queue says when the Neptun code is on the list already');
+                await expect('The queue with an unknown status', call('GET', 'admin/access-requests?status=maybe', { token: S }), 400, 'INVALID_STATUS');
+
+                const approved = await call('POST', `admin/access-requests/${r1}/approve`, { token: S });
+                const r1row = (await pool.query('SELECT source, last_seen_semester_id FROM student_roster WHERE neptun_code = $1', [nep(5)])).rows[0];
+                const r1req = (await pool.query('SELECT status, decided_by, decided_at FROM access_requests WHERE id = $1', [r1])).rows[0];
+                report(approved.status === 200 && r1row?.source === 'request' && r1row.last_seen_semester_id === semesterId && r1req.status === 'approved' && r1req.decided_by === d.admin.id && !!r1req.decided_at,
+                    'Approve: on the list for this semester; the request recorded as approved, by whom and when', `${approved.status} ${r1req?.status}`);
+                await expect('Approve it again', call('POST', `admin/access-requests/${r1}/approve`, { token: S }), 409, 'REQUEST_ALREADY_DECIDED');
+                await expect('Reject an approved request', call('POST', `admin/access-requests/${r1}/reject`, { token: S, json: { reason: 'No' } }), 409, 'REQUEST_ALREADY_DECIDED');
+                await expect('Reject without a reason', call('POST', `admin/access-requests/${r2}/reject`, { token: S, json: { reason: '   ' } }), 400, 'REASON_REQUIRED');
+                await expect('Reject with a reason that is too long', call('POST', `admin/access-requests/${r2}/reject`, { token: S, json: { reason: 'x'.repeat(1001) } }), 400, 'REASON_TOO_LONG');
+                await expect('Reject with a reason', call('POST', `admin/access-requests/${r2}/reject`, { token: S, json: { reason: ' Not a PTE student ' } }), 200);
+                const r2req = (await pool.query('SELECT status, reject_reason FROM access_requests WHERE id = $1', [r2])).rows[0];
+                report(r2req.status === 'rejected' && r2req.reject_reason === 'Not a PTE student', 'The rejection is saved with its reason');
+                report((await pool.query('SELECT count(*)::int AS n FROM student_roster WHERE neptun_code = $1', [nep(6)])).rows[0].n === 0, 'A rejected request adds nobody to the list');
+                await expect("Approve a request whose student already has another email", call('POST', `admin/access-requests/${r3}/approve`, { token: S }), 409, 'EMAIL_DIFFERS_FROM_EXISTING');
+                report((await pool.query('SELECT status FROM access_requests WHERE id = $1', [r3])).rows[0].status === 'open', 'Refused: the request stays open');
+                const rejected = await call('GET', 'admin/access-requests?status=rejected', { token: S });
+                report((rejected.body?.requests || []).some((r) => r.id === r2 && r.reject_reason === 'Not a PTE student'), 'The rejected list shows the reason');
+                await expect('Approve a request that does not exist', call('POST', 'admin/access-requests/999999999/approve', { token: S }), 404, 'REQUEST_NOT_FOUND');
+
+                // While acting as a student, the admin's session is the student's: no roster routes
+                const acting = await actingTokenFor(S, { id: account.id });
+                await expect('The admin acting as a student cannot use the roster routes', call('GET', 'admin/access-requests', { token: acting }), 403, 'FORBIDDEN_ROLE');
+                await call('POST', 'acting/exit', { token: acting });
+            } finally {
+                await removeTestStudents(); // the test account, roster rows and requests (by their test addresses)
+                const removed = await removeSharingProgramme();
+                console.log(`(removed the temporary roster programme (${removed}), its roster rows and requests)`);
+            }
         }
     }
 
