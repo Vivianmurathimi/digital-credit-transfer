@@ -10,6 +10,7 @@ import ApplicationDetail from './ApplicationDetail';
 import StudentPdfButton from './StudentPdfButton';
 import ReplyDeadline, { deadlineState } from './ReplyDeadline';
 import SubmissionBanner, { CLOSED_CODES } from './SubmissionBanner';
+import { programmeName } from '../programmeName';
 import StatusChip from './StatusChip';
 import { formatDate } from '../dates';
 import { getUploadEndpoint, openSecureFile } from '../secureFiles';
@@ -52,6 +53,9 @@ const StudentDashboard = ({ userId }) => {
     const { t, i18n } = useTranslation();
     const [courses, setCourses] = useState([]);
     const [coursesLoaded, setCoursesLoaded] = useState(false);
+    // The programme applied for (user management Group 1): one of the student's programmes on this
+    // semester's list (settings/status lists them). With only one it is chosen without asking.
+    const [programmeId, setProgrammeId] = useState(null);
     const [studentTab, setStudentTab] = useState('dashboard');
     
     // --- PHASE 1: Previous institutions and the courses completed there ---
@@ -121,16 +125,23 @@ const StudentDashboard = ({ userId }) => {
     // What students can do right now (Group 3): { state, canSubmit, semester } from the server,
     // null until it has loaded (the server refuses a submit anyway when it isn't possible)
     const [submission, setSubmission] = useState(null);
+    const [statusLoaded, setStatusLoaded] = useState(false);
     const isSubmissionsOpen = submission ? submission.canSubmit : true;
+    // The programmes the student may apply for now; several: the student chooses (none chosen yet: no courses)
+    const eligible = useMemo(() => submission?.programmes || [], [submission]);
+    const needsProgrammeChoice = eligible.length > 1 && programmeId === null;
+    // Not on this semester's student list: they see their applications, but can't start one
+    const notOnRoster = submission?.state === 'not_on_roster';
     // Drafts are only saved while submitting is possible (also not before the state is known)
     const autosaveAllowed = useRef(false);
     autosaveAllowed.current = submission?.canSubmit === true;
 
 
-    // Returns the loaded list (or null), so a failed submit can compare against it
-    const fetchCourses = useCallback(async () => {
+    // Returns the loaded list (or null), so a failed submit can compare against it. The courses of
+    // the chosen programme (none chosen: the server uses the only one, or gives none)
+    const fetchCourses = useCallback(async (forProgramme = null) => {
         try {
-            const data = await http.get('pte-courses').json();
+            const data = await http.get('pte-courses', forProgramme ? { searchParams: { programme_id: forProgramme } } : undefined).json();
             if (data.success) {
                 setCourses(data.courses);
                 setCoursesLoaded(true);
@@ -157,14 +168,15 @@ const StudentDashboard = ({ userId }) => {
             if (data.success) setSubmission(data.submission || { state: data.isOpen ? 'open' : 'closed_by_admin', canSubmit: data.isOpen, semester: null });
         } catch (err) {
             console.error('Error fetching system status', err);
+        } finally {
+            setStatusLoaded(true);
         }
     }, []);
 
     useEffect(() => {
-        fetchCourses();
         fetchMyApplications();
         fetchSystemStatus();
-    }, [fetchCourses, fetchMyApplications, fetchSystemStatus]);
+    }, [fetchMyApplications, fetchSystemStatus]);
 
     // Country codes from the server; the names come from the browser in the current language
     useEffect(() => {
@@ -216,7 +228,7 @@ const StudentDashboard = ({ userId }) => {
     // The body that would be sent now, and the maps from its positions back to the form's keys
     const currentSubmission = () => {
         const { institutionKeyAt, rowIdAt, ...form } = buildSubmission(institutions, fulfilledCourses);
-        return { body: { ...form, target_course_ids: selectedCourses.map((c) => c.id), student_note: studentNote }, map: { institutionKeyAt, rowIdAt } };
+        return { body: { programme_id: programmeId, ...form, target_course_ids: selectedCourses.map((c) => c.id), student_note: studentNote }, map: { institutionKeyAt, rowIdAt } };
     };
 
     // On leaving a field: check just that field, and only if something was entered
@@ -282,7 +294,7 @@ const StudentDashboard = ({ userId }) => {
     // The token at the last change: when the page is left after Log Out, the stored one is already gone
     const draftToken = useRef(null);
 
-    const currentDraft = draftFromForm({ institutions, rows: fulfilledCourses, targetCourseId: targetCourse ? targetCourse.id : null, note: studentNote });
+    const currentDraft = draftFromForm({ programmeId, institutions, rows: fulfilledCourses, targetCourseId: targetCourse ? targetCourse.id : null, note: studentNote });
     const currentDraftJson = JSON.stringify(currentDraft);
     const currentDraftRef = useRef(currentDraft);
     currentDraftRef.current = currentDraft;
@@ -347,12 +359,15 @@ const StudentDashboard = ({ userId }) => {
         } catch { /* nothing more can be done while the page closes */ }
     }, []);
 
-    // Restore the draft once the course list is there (the target course is kept by its id)
+    // Restore the draft once the status is there (it lists the programmes the student may apply for):
+    // the draft's programme if it is still one of them (otherwise the only one, or none chosen), then
+    // that programme's courses (the target course is kept by its id)
     const draftLoadStarted = useRef(false);
     useEffect(() => {
-        if (!draftsEnabled || !coursesLoaded || draftLoadStarted.current) return;
+        if (!draftsEnabled || !statusLoaded || draftLoadStarted.current) return;
         draftLoadStarted.current = true;
         (async () => {
+            const onlyOne = eligible.length === 1 ? eligible[0].id : null;
             try {
                 const { draft } = await http.get('drafts/mine').json();
                 const notices = [];
@@ -360,9 +375,17 @@ const StudentDashboard = ({ userId }) => {
                     // Made with an older form: not restored, so nothing is filled in wrongly
                     await http.delete('drafts/mine');
                     notices.push({ key: 'student_draft_outdated' });
+                    setProgrammeId(onlyOne);
+                    await fetchCourses(onlyOne);
                 } else if (draft) {
-                    const form = formFromDraft(draft.data);
-                    const target = courses.find((c) => c.id === form.targetCourseId) || null;
+                    const restoredForm = formFromDraft(draft.data);
+                    const keptProgramme = eligible.some((p) => p.id === restoredForm.programmeId) ? restoredForm.programmeId : onlyOne;
+                    const programmeDropped = restoredForm.programmeId !== null && keptProgramme !== restoredForm.programmeId;
+                    const form = { ...restoredForm, programmeId: keptProgramme, targetCourseId: programmeDropped ? null : restoredForm.targetCourseId };
+                    setProgrammeId(keptProgramme);
+                    const programmeCourses = (await fetchCourses(keptProgramme)) || [];
+                    const target = programmeCourses.find((c) => c.id === form.targetCourseId) || null;
+                    if (programmeDropped) notices.push({ key: 'student_draft_programme_dropped' });
                     setInstitutions(form.institutions);
                     setFulfilledCourses(form.rows);
                     setSelectedCourses(target ? [target] : []);
@@ -374,16 +397,49 @@ const StudentDashboard = ({ userId }) => {
                     if (courseDropped) notices.push({ key: 'student_draft_course_dropped' });
                     // With something removed, the cleaned form is saved at once; otherwise it matches the server
                     const restored = JSON.stringify(draftFromForm({ ...form, targetCourseId: target ? target.id : null }));
-                    lastSavedDraft.current = draft.dropped_files > 0 || courseDropped ? null : restored;
+                    lastSavedDraft.current = draft.dropped_files > 0 || courseDropped || programmeDropped ? null : restored;
+                } else {
+                    setProgrammeId(onlyOne);
+                    await fetchCourses(onlyOne);
                 }
                 setDraftNotices(notices);
                 draftReady.current = true;
                 setDraftPhase('ready');
             } catch (err) {
                 setDraftPhase('failed');
+                setProgrammeId(onlyOne);
+                fetchCourses(onlyOne);
             }
         })();
-    }, [draftsEnabled, coursesLoaded, courses]);
+    }, [draftsEnabled, statusLoaded, eligible, fetchCourses]);
+
+    // The status changed (e.g. reloaded after a refusal): a programme no longer offered is dropped
+    // with its course; a single programme left is chosen
+    useEffect(() => {
+        if (!draftLoadStarted.current || !statusLoaded) return;
+        if (programmeId !== null && !eligible.some((p) => p.id === programmeId)) {
+            const next = eligible.length === 1 ? eligible[0].id : null;
+            setProgrammeId(next);
+            setSelectedCourses([]);
+            fetchCourses(next);
+        } else if (programmeId === null && eligible.length === 1) {
+            setProgrammeId(eligible[0].id);
+            fetchCourses(eligible[0].id);
+        }
+    }, [eligible, programmeId, statusLoaded, fetchCourses]);
+
+    // The student chooses another programme: its courses, and the chosen course is cleared (it
+    // belonged to the other programme). Previous studies stay: they don't depend on the programme.
+    const chooseProgramme = (value) => {
+        const next = value ? Number(value) : null;
+        if (next === programmeId) return;
+        setProgrammeId(next);
+        setSelectedCourses([]);
+        setFieldError('target_course_ids', '');
+        setFieldError('programme_id', '');
+        setCourses([]);
+        if (next !== null) fetchCourses(next);
+    };
 
     // Autosave: DRAFT_SAVE_DELAY_MS after the last change
     useEffect(() => {
@@ -425,7 +481,8 @@ const StudentDashboard = ({ userId }) => {
 
     const clockTime = (at) => new Date(at).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' });
     // PTE courses with an open or approved application can't be chosen again (shown with the reason)
-    const blockedCodes = useMemo(() => blockedCourseCodes(myApplications), [myApplications]);
+    // Per programme (user management Group 1): the same code in another programme is another course
+    const blockedCodes = useMemo(() => blockedCourseCodes(myApplications, programmeId), [myApplications, programmeId]);
     const courseOptionLabel = (c) => {
         const label = t('student_target_course_chip', { code: c.course_code, name: c.course_name, credits: c.credits });
         const status = blockedCodes[normalizeCourseCode(c.course_code)];
@@ -699,12 +756,17 @@ const StudentDashboard = ({ userId }) => {
     }
 
     // The programme has no target courses yet (e.g. before the admin imports them): nothing to apply for
-    const noCourses = coursesLoaded && courses.length === 0;
-    const canSubmit = isSubmissionsOpen && !noCourses;
+    const noCourses = coursesLoaded && courses.length === 0 && !needsProgrammeChoice;
+    const canSubmit = isSubmissionsOpen && !noCourses && !needsProgrammeChoice;
 
     // Step 1: the browser runs the server's rules; if all is well, the summary opens (nothing is sent yet)
     const handleSubmitApplication = () => {
         if (!isSubmissionsOpen) return setSubmitStatus(t('student_submissions_closed'));
+        if (needsProgrammeChoice) {
+            setFieldError('programme_id', t('errors.PROGRAMME_REQUIRED'));
+            document.getElementById('application-programme')?.focus();
+            return setSubmitStatus(t('errors.PROGRAMME_REQUIRED'));
+        }
         if (noCourses) return setSubmitStatus(t('student_no_courses_for_programme'));
         setSubmitSuccess('');
 
@@ -793,7 +855,7 @@ const StudentDashboard = ({ userId }) => {
             if (getErrorCode(err) === 'COURSE_NOT_IN_PROGRAMME') {
                 // The course list changed since the page loaded (e.g. a new import): reload it,
                 // keep the chosen courses that still exist and say which ones were removed
-                const fresh = await fetchCourses();
+                const fresh = await fetchCourses(programmeId);
                 const freshIds = new Set((fresh || []).map(c => c.id));
                 const removed = fresh ? selectedCourses.filter(c => !freshIds.has(c.id)) : [];
                 if (fresh) setSelectedCourses(selectedCourses.filter(c => freshIds.has(c.id)));
@@ -1076,6 +1138,38 @@ const StudentDashboard = ({ userId }) => {
                         )}
                     </div>
 
+                    {/* Not on this semester's student list (user management Group 1): the reason, no form */}
+                    {notOnRoster ? (
+                        <div role="note" style={{ backgroundColor: 'var(--info-surface)', border: '1px solid var(--info-border)', color: 'var(--info-text)', padding: '12px 15px', borderRadius: '5px' }}>
+                            <p style={{ margin: 0 }}>{t('student_not_on_roster_explained')}</p>
+                        </div>
+                    ) : (
+                    <>
+                    {/* The programme applied for: one on this semester's list; with several, the student chooses */}
+                    {eligible.length > 0 && (
+                        <section aria-labelledby="programme-title" style={{ backgroundColor: 'var(--surface)', padding: '15px', borderRadius: '5px', marginBottom: '20px' }}>
+                            <h3 id="programme-title" style={{ margin: '0 0 5px 0', color: 'var(--link)' }}>{t('student_programme_title')}</h3>
+                            {eligible.length === 1 ? (
+                                <p style={{ margin: 0 }}><strong>{eligible[0].code} – {programmeName(eligible[0], i18n)}</strong></p>
+                            ) : (
+                                <>
+                                    <label htmlFor="application-programme" style={{ display: 'block', fontSize: '14px', marginBottom: '5px' }}>{t('student_programme_choose_label')}</label>
+                                    <select
+                                        id="application-programme" value={programmeId ?? ''} onChange={(e) => chooseProgramme(e.target.value)}
+                                        aria-invalid={!!fieldErrors.programme_id} aria-describedby={fieldErrors.programme_id ? 'application-programme-error' : 'application-programme-hint'}
+                                        style={{ width: '100%', padding: '10px', border: `1px solid ${fieldErrors.programme_id ? 'var(--danger-border)' : 'var(--border-strong)'}`, borderRadius: '4px' }}
+                                    >
+                                        <option value="">{t('student_programme_choose')}</option>
+                                        {eligible.map((p) => <option key={p.id} value={p.id}>{p.code} – {programmeName(p, i18n)}</option>)}
+                                    </select>
+                                    {fieldErrors.programme_id
+                                        ? <p id="application-programme-error" style={{ color: 'var(--error-text)', fontSize: '12px', fontWeight: 'bold', margin: '4px 0 0 0' }}>{fieldErrors.programme_id}</p>
+                                        : <p id="application-programme-hint" style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '4px 0 0 0' }}>{t('student_programme_choose_hint')}</p>}
+                                </>
+                            )}
+                        </section>
+                    )}
+
                     {/* Previous institutions: entered once, then chosen on each course row */}
                     <section aria-labelledby="institutions-title" style={{ backgroundColor: 'var(--surface)', padding: '15px', borderRadius: '5px', marginBottom: '20px' }}>
                         <h3 id="institutions-title" tabIndex={-1} style={{ margin: '0 0 5px 0', color: 'var(--link)' }}>{t('student_institutions_title')}</h3>
@@ -1289,7 +1383,9 @@ const StudentDashboard = ({ userId }) => {
                     <div style={{ marginBottom: '20px' }}>
                         <label style={{ fontWeight: 'bold', color: 'var(--link)' }}>{t('student_select_pte_courses_label')}</label>
                         {/* No courses while applications are closed: the banner at the top already says why */}
-                        {noCourses ? (isSubmissionsOpen && (
+                        {needsProgrammeChoice ? (
+                            <p role="status" style={{ backgroundColor: 'var(--warning-bg)', color: 'var(--warning-text)', padding: '10px', borderRadius: '5px', margin: '5px 0 0' }}>{t('student_programme_choose_first')}</p>
+                        ) : noCourses ? (isSubmissionsOpen && (
                             <p role="status" style={{ backgroundColor: 'var(--warning-bg)', color: 'var(--warning-text)', padding: '10px', borderRadius: '5px', margin: '5px 0 0' }}>{t('student_no_courses_for_programme')}</p>
                         )) : (
                         <select {...fieldProps('target_course_ids')} value="" onChange={(e) => { const course = courses.find(c => c.id === parseInt(e.target.value)); if (course) { setSelectedCourses([course]); setFieldError('target_course_ids', ''); } }} style={{ width: '100%', padding: '10px', marginTop: '5px', border: '1px solid var(--border-strong)', borderRadius: '4px' }}>
@@ -1401,6 +1497,8 @@ const StudentDashboard = ({ userId }) => {
                         {showErrorSummary && errorCount > 0 && <p style={{ color: 'var(--error-text)', textAlign: 'center', fontWeight: 'bold', marginTop: '10px' }}>{t('student_form_has_errors', { count: errorCount })}</p>}
                         {submitStatus && <p style={{ color: 'var(--error-text)', textAlign: 'center', fontWeight: 'bold', marginTop: '10px' }}>{submitStatus}</p>}
                     </div>
+                    </>
+                    )}
                 </div>
             )}
         </div>

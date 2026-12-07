@@ -268,10 +268,13 @@ export const normalizeCourseCode = (code) => String(code || '').replace(/\s/g, '
  * PTE courses the student can't apply for right now: { normalisedCode: status }.
  * @param applications the student's own applications (from applications/mine)
  */
-export const blockedCourseCodes = (applications) => {
+// programmeId (user management Group 1): a student may have several programmes, and the rule is per
+// programme (the same course code in another programme is another course); null: every application
+export const blockedCourseCodes = (applications, programmeId = null) => {
     const blocked = {};
     for (const app of applications) {
         if (!BLOCKING_STATUSES.includes(app.status)) continue;
+        if (programmeId !== null && app.programme_id !== undefined && app.programme_id !== programmeId) continue;
         const code = normalizeCourseCode(app.target_course_code || app.target_courses?.[0]?.course_code);
         // "approved" is the stronger reason to show
         if (code && blocked[code] !== 'approved') blocked[code] = app.status;
@@ -289,9 +292,12 @@ export const DRAFT_MAX_KB = 200;
 
 const ROW_TEXT_FIELDS = ['course_name', 'course_code', 'credits', 'credit_system', 'credit_system_other', 'grade'];
 
-// What a draft keeps: the typed fields, the uploaded files' stored names, the target course and the note.
+// What a draft keeps: the programme applied for (user management Group 1; the server checks it), the
+// typed fields, the uploaded files' stored names, the target course and the note.
 // Not kept: upload progress, error messages, what is open in the highlighter.
-export const draftFromForm = ({ institutions, rows, targetCourseId, note }) => ({
+// A draft from before the programme choice has no programme_id: it reads back as none chosen.
+export const draftFromForm = ({ programmeId = null, institutions, rows, targetCourseId, note }) => ({
+    programme_id: programmeId ?? null,
     institutions: institutions.map(({ key, name, country, grading_file }) => ({ key, name, country, grading_file })),
     rows: rows.map((row) => ({
         id: row.id,
@@ -317,7 +323,7 @@ const fileName = (value) => (typeof value === 'string' && value ? value : null);
  * A stored draft -> form state. The draft comes back from the server, but it is still checked
  * here field by field, so an odd draft can never break the form: wrong types become empty,
  * missing or repeated keys get new ones, and a row pointing to an unknown institution loses that choice.
- * @returns {{ institutions, rows, targetCourseId: number|null, note: string }}
+ * @returns {{ programmeId: number|null, institutions, rows, targetCourseId: number|null, note: string }}
  */
 export const formFromDraft = (data) => {
     const seen = new Set();
@@ -349,6 +355,7 @@ export const formFromDraft = (data) => {
         };
     });
     return {
+        programmeId: Number.isInteger(data?.programme_id) ? data.programme_id : null,
         institutions: institutions.length > 0 ? institutions : [newInstitution()],
         rows: rows.length > 0 ? rows : [newCourseRow()],
         targetCourseId: Number.isInteger(data?.target_course_id) ? data.target_course_id : null,

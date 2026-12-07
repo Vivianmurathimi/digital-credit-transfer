@@ -970,6 +970,8 @@ const run = async () => {
         const STUDENT_FIELDS = ['decided_at', 'decided_by', 'decision_reason', 'fulfilled_courses_json', 'id', 'info_deadline', 'last_resubmitted_at',
             'resubmit_count', 'reviewer_note', 'status', 'submitted_at', 'target_course_code', 'target_courses',
             'semester_name', 'current_semester', 'course_no_longer_offered',
+            // user management Group 1: the programme it was for (a student may have several)
+            'programme_id', 'programme_code', 'programme_name_hu', 'programme_name_en', 'programme_name_de',
             // reviewer Group 6: the final grade and the reason given with a decision (never who decided)
             'final_grade', 'decision_rationale',
             // round 2 Group 2: the committee's note (only after the committee's step)
@@ -4129,7 +4131,7 @@ const run = async () => {
                 await expect('Approve it again', call('POST', `admin/access-requests/${r1}/approve`, { token: S }), 409, 'REQUEST_ALREADY_DECIDED');
                 await expect('Reject an approved request', call('POST', `admin/access-requests/${r1}/reject`, { token: S, json: { reason: 'No' } }), 409, 'REQUEST_ALREADY_DECIDED');
                 await expect('Reject without a reason', call('POST', `admin/access-requests/${r2}/reject`, { token: S, json: { reason: '   ' } }), 400, 'REASON_REQUIRED');
-                await expect('Reject with a reason that is too long', call('POST', `admin/access-requests/${r2}/reject`, { token: S, json: { reason: 'x'.repeat(1001) } }), 400, 'REASON_TOO_LONG');
+                await expect('Reject with a reason that is too long', call('POST', `admin/access-requests/${r2}/reject`, { token: S, json: { reason: 'x'.repeat(301) } }), 400, 'REASON_TOO_LONG');
                 await expect('Reject with a reason', call('POST', `admin/access-requests/${r2}/reject`, { token: S, json: { reason: ' Not a PTE student ' } }), 200);
                 const r2req = (await pool.query('SELECT status, reject_reason FROM access_requests WHERE id = $1', [r2])).rows[0];
                 report(r2req.status === 'rejected' && r2req.reject_reason === 'Not a PTE student', 'The rejection is saved with its reason');

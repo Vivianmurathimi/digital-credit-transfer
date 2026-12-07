@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import Login from './components/Login';
 import Dashboard from './components/Dashboard';
 import Register from './components/Register';
+import RequestAccess from './components/RequestAccess';
 import VerifyEmail from './components/VerifyEmail';
 import ForgotPassword from './components/ForgotPassword';
 import ResetPassword from './components/ResetPassword';
@@ -39,6 +40,8 @@ return (
           <Routes>
             <Route path="/login" element={<GuestOnly><Login /></GuestOnly>} />
             <Route path="/register" element={<GuestOnly><Register /></GuestOnly>} />
+            {/* Not on the student list (user management Group 1): ask the admin to be added */}
+            <Route path="/request-access" element={<GuestOnly><RequestAccess /></GuestOnly>} />
             <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
             {/* The admin menu: one URL per section (admin round Group 5) */}
             <Route path="/admin/*" element={<RequireAuth><Dashboard /></RequireAuth>} />

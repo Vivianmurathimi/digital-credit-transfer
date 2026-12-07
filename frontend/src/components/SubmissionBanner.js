@@ -4,7 +4,10 @@ import i18n from '../i18n';
 import { formatDateTime } from '../dates';
 
 // Codes the server answers when submitting (or saving a draft) isn't possible right now (Group 3)
-export const CLOSED_CODES = ['SUBMISSIONS_CLOSED', 'NO_APPLICATION_PERIOD', 'APPLICATION_PERIOD_NOT_STARTED', 'PROGRAMME_HIDDEN', 'APPLICATIONS_CLOSED'];
+// (user management Group 1: not on this semester's student list, or the chosen programme is no longer one
+// the student may apply for; the page then reloads the status, which says why)
+export const CLOSED_CODES = ['SUBMISSIONS_CLOSED', 'NO_APPLICATION_PERIOD', 'APPLICATION_PERIOD_NOT_STARTED', 'PROGRAMME_HIDDEN', 'APPLICATIONS_CLOSED',
+    'NOT_ON_ROSTER', 'NOT_ELIGIBLE_FOR_PROGRAMME'];
 
 const boxStyle = (warning) => ({
     backgroundColor: warning ? 'var(--warning-bg)' : 'var(--danger-bg)',
@@ -38,6 +41,8 @@ const SubmissionBanner = ({ submission }) => {
     else if (state === 'closed_by_admin') text = semester?.closeReason ? t('period_closed_reason', { reason: semester.closeReason }) : t('period_closed');
     // The student's programme was hidden by the admin (admin round Group 4)
     else if (state === 'programme_hidden') text = t('errors.PROGRAMME_HIDDEN');
+    // Not on this semester's student list (user management Group 1)
+    else if (state === 'not_on_roster') text = t('errors.NOT_ON_ROSTER');
     else text = t('period_none');
 
     return <div role="status" style={boxStyle(state === 'last_days')}>{text}</div>;

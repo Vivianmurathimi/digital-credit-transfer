@@ -7,7 +7,7 @@ const { requireIdParam, jsonField } = require('../utils/validate');
 const sendError = require('../utils/sendError');
 const inTransaction = require('../utils/transaction');
 const { importSemester } = require('../utils/semesters');
-const { receiveImportFile } = require('../utils/neptun/readFile');
+const { receiveImportFile, MAX_MB } = require('../utils/neptun/readFile');
 const { readRosterFile, buildRosterPreview, applyRoster, addRosterEntry, lockRoster, currentSemesterId } = require('../utils/roster');
 const { sendEmailChangedNotice, sendAccessDecision } = require('../utils/rosterEmails');
 
@@ -24,7 +24,8 @@ const { sendEmailChangedNotice, sendAccessDecision } = require('../utils/rosterE
 
 const adminOnly = [verifyToken, requireRole('superadmin')];
 
-const MAX_REASON = 1000;
+// The same limit as the admin's other reasons (the error text says it)
+const MAX_REASON = 300;
 const REQUEST_LIST_LIMIT = 200;
 const REQUEST_STATUSES = ['open', 'approved', 'rejected'];
 
@@ -55,9 +56,16 @@ const readAnswers = (req, res) => {
     }
     return answers || {};
 };
-const sendFileError = (res, file) => res.status(400).json({
-    error: file.fileError.message, code: file.fileError.code, field: 'file', ...(file.fileError.columns ? { columns: file.fileError.columns } : {}),
-});
+// A file that can't be read: the code, the missing columns (MISSING_COLUMNS) and, for the size
+// limit, the number for the message (in `errors`, like every field error)
+const sendFileError = (res, file) => {
+    const { code, message, columns } = file.fileError;
+    const params = code === 'FILE_TOO_LARGE' ? { max: MAX_MB } : undefined;
+    return res.status(400).json({
+        error: message, code, field: 'file', ...(columns ? { columns } : {}),
+        errors: [{ field: 'file', code, error: message, ...(params ? { params } : {}) }],
+    });
+};
 
 // ---------------------------------------------------------------------------------------------
 // The import

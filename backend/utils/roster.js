@@ -32,7 +32,7 @@ const { periodFor } = require('./applicationPeriod');
 //     code, or staff), or another Neptun code on the roster has it.
 
 const NEPTUN_PATTERN = /^[A-Z0-9]{6}$/;
-const MAX_NAME = 255;
+const MAX_NAME = 200;
 const MAX_EMAIL = 255;
 const MAX_PROGRAMME_NAME = 200;
 

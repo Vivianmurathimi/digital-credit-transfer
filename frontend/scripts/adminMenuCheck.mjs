@@ -23,7 +23,9 @@ const report = (ok, name, detail = '') => {
 const ADMIN_SCREENS = [
     'ReviewerOverview', 'AdminOverview', 'Semesters', 'PeriodControls', 'LateAccess', 'CatalogueImport', 'Catalogue',
     'ApplicationsSection', 'PastSemesters', 'TermArchive', 'Analytics', 'StaffAccess:reviewer', 'StaffAccess:superadmin', 'StaffAccess:committee', 'ReviewerSharing', 'ActAs:reviewer', 'ActAs:committee', 'ActAs:student',
-    'StudentProgrammes', 'AllowedDomains',
+    'AllowedDomains',
+    // user management Group 1: the roster import, the students' programmes (it replaced StudentProgrammes), requests for access
+    'RosterImport', 'RosterStudents', 'AccessRequests',
 ];
 
 const listed = SECTIONS.flatMap((s) => s.components.map((c) => [c, s.id]));
@@ -63,6 +65,7 @@ report(badgeFor('reviewers', { ...calm, programmesWithoutMain: 1 }) === '1' && b
 report(badgeFor('reviewers', { ...calm, programmesWithoutReviewer: 1 }) === '1', 'Reviewers: programmes without one');
 report(badgeFor('domains', { ...calm, domains: 0 }) === '!', 'Allowed domains: an empty list');
 report(badgeFor('semesters', { ...calm, activeSemester: null }) === '!' && badgeFor('semesters', { ...calm, programmesWithoutCourses: 2 }) === '!', 'Semester: no active semester, or programmes without courses');
+report(badgeFor('students', { ...calm, accessRequests: 2 }) === '2' && badgeFor('students', { ...calm, accessRequests: 0 }) === null, 'Students: the open requests for access (user management Group 1)');
 report(badgeFor('applications', null) === null, 'No summary yet: no badge');
 
 console.log(failed ? `\n${failed} problem(s)` : '\nAll admin menu checks passed');

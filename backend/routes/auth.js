@@ -64,7 +64,8 @@ router.post('/register', async (req, res) => {
 
         // The roster: the Neptun code and the email on the same row(s). Name and programmes come from it.
         const roster = (await pool.query(
-            'SELECT name FROM student_roster WHERE neptun_code = $1 AND email = $2 ORDER BY updated_at DESC',
+            `SELECT r.name, p.code, p.name_hu, p.name_en, p.name_de FROM student_roster r JOIN programmes p ON p.id = r.programme_id
+             WHERE r.neptun_code = $1 AND r.email = $2 ORDER BY r.updated_at DESC, p.code`,
             [neptunCode, lowerEmail]
         )).rows;
         if (roster.length === 0) {
@@ -102,7 +103,12 @@ router.post('/register', async (req, res) => {
         const { subject, html } = buildAccountEmail('verifyAccount', language, { url: verifyUrl });
         await sendEmail({ email: lowerEmail, subject, html });
 
-        res.json({ success: true, message: "Registration successful! Please check your email to verify your account." });
+        // The page shows who registered and for which programmes (from the roster; not editable)
+        res.json({
+            success: true, message: 'Registration successful! Please check your email to verify your account.',
+            name: roster[0].name,
+            programmes: roster.map(({ code, name_hu, name_en, name_de }) => ({ code, name_hu, name_en, name_de })),
+        });
 
     } catch (err) {
         console.error(err.message);
