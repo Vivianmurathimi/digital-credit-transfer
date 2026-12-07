@@ -516,6 +516,56 @@ const eligibleProgrammes = async (db, userId, semesterId) => {
 };
 
 /**
+ * Where a student stands for new applications in a semester (the semester a new application would
+ * go to):
+ *   eligible          stamped for at least one active programme: `programmes` are the ones to choose from
+ *   not_on_roster     no roster row stamped with that semester (not in this semester's import)
+ *   programme_hidden  stamped, but every such programme is hidden (takes no new applications)
+ * @returns {Promise<{ state: 'eligible' | 'not_on_roster' | 'programme_hidden', programmes: Array }>}
+ */
+const studentStanding = async (db, userId, semesterId) => {
+    if (!semesterId) return { state: 'not_on_roster', programmes: [] };
+    const rows = (await db.query(
+        `SELECT p.id, p.code, p.name_hu, p.name_en, p.name_de, p.status
+         FROM users u
+         JOIN student_roster r ON r.neptun_code = u.neptun_code
+         JOIN programmes p ON p.id = r.programme_id
+         WHERE u.id = $1 AND u.role = 'student' AND r.last_seen_semester_id = $2
+         ORDER BY p.code`,
+        [userId, semesterId]
+    )).rows;
+    const programmes = rows.filter((p) => p.status === 'active').map(({ status: _, ...p }) => p);
+    if (rows.length === 0) return { state: 'not_on_roster', programmes };
+    return { state: programmes.length ? 'eligible' : 'programme_hidden', programmes };
+};
+
+// The refusals when a student can't start an application (403, with a reason the page explains)
+const STANDING_REFUSALS = {
+    not_on_roster: [403, 'NOT_ON_ROSTER', 'You are not on this semester\'s student list, so you cannot start a new application'],
+    programme_hidden: [403, 'PROGRAMME_HIDDEN', 'Your programme takes no new applications at the moment'],
+};
+
+/**
+ * The programme a new application (or draft) is for: the student's choice, which must be one of
+ * their eligible programmes for that semester. Nothing chosen: their only eligible programme, or,
+ * with several, `required` decides: refused (submit) or null (a draft may not have chosen yet).
+ * @returns {Promise<{ error?: Array, programme?: object | null, programmes?: Array }>}
+ */
+const chooseProgramme = async (db, userId, semesterId, requested, { required = true } = {}) => {
+    const standing = await studentStanding(db, userId, semesterId);
+    if (standing.state !== 'eligible') return { error: STANDING_REFUSALS[standing.state] };
+    if (requested === undefined || requested === null || requested === '') {
+        if (standing.programmes.length === 1) return { programme: standing.programmes[0], programmes: standing.programmes };
+        if (!required) return { programme: null, programmes: standing.programmes };
+        return { error: [400, 'PROGRAMME_REQUIRED', 'Choose the programme you apply for', 'programme_id'] };
+    }
+    const id = Number(requested);
+    const programme = Number.isInteger(id) ? standing.programmes.find((p) => p.id === id) : undefined;
+    if (!programme) return { error: [403, 'NOT_ELIGIBLE_FOR_PROGRAMME', 'You cannot apply for this programme this semester', 'programme_id'] };
+    return { programme, programmes: standing.programmes };
+};
+
+/**
  * Every roster programme of a student (also ones not stamped for this semester), for their profile
  * and the admin: { id, code, names, status, last_seen_semester_id, last_seen_semester_name }.
  */
@@ -535,4 +585,5 @@ module.exports = {
     NEPTUN_PATTERN, normalizeNeptun, normalizeEmail, normalizePersonName, checkPerson, rowRanges,
     readRosterFile, resolveRosterProgrammes, planRoster, buildRosterPreview, applyRoster,
     checkRosterEntry, addRosterEntry, lockRoster, currentSemesterId, eligibleProgrammes, rosterProgrammesOf,
+    studentStanding, chooseProgramme, STANDING_REFUSALS,
 };

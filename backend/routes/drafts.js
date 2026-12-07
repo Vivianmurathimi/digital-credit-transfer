@@ -8,6 +8,7 @@ const { sendValidationErrors } = sendError;
 const { getFileOwner } = require('../utils/fileOwner');
 const { checkDraft, draftFileNames, keepOnlyFiles } = require('../utils/drafts');
 const { periodFor, refuseUnlessSubmitting } = require('../utils/applicationPeriod');
+const { chooseProgramme } = require('../utils/roster');
 
 // The logged-in student's draft of the application form (Group 7). Like /applications/mine,
 // there is no id in the address: the student comes from the token, so nobody can reach
@@ -51,10 +52,16 @@ router.put('/mine', verifyToken, requireRole('student'), async (req, res) => {
         return sendValidationErrors(res, [error], status);
     }
     try {
-        if (refuseUnlessSubmitting(res, await periodFor(pool, { userId: req.user.id }))) return undefined;
-        // A hidden programme takes no new applications, so no draft either (admin round Group 4)
-        const programme = (await pool.query('SELECT p.status FROM users u JOIN programmes p ON p.id = u.programme_id WHERE u.id = $1', [req.user.id])).rows[0];
-        if (programme?.status === 'hidden') return sendError(res, 403, 'PROGRAMME_HIDDEN', 'Your programme takes no new applications at the moment');
+        const period = await periodFor(pool, { userId: req.user.id });
+        if (refuseUnlessSubmitting(res, period)) return undefined;
+        // No draft without a programme to apply for (user management Group 1): not on this
+        // semester's list, or only for hidden programmes (admin round Group 4), is refused. The
+        // draft's programme (data.programme_id), when chosen, must be one the student may apply for.
+        const choice = await chooseProgramme(pool, req.user.id, period.submitSemester.id, data.programme_id, { required: false });
+        if (choice.error) {
+            const [status, code, message] = choice.error;
+            return sendError(res, status, code, message, { field: 'data.programme_id' });
+        }
         const result = await pool.query(
             `INSERT INTO application_drafts (student_id, version, data, updated_at) VALUES ($1, $2, $3, now())
              ON CONFLICT (student_id) DO UPDATE SET version = EXCLUDED.version, data = EXCLUDED.data, updated_at = now()

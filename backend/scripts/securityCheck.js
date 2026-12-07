@@ -184,6 +184,37 @@ const addToRoster = async (neptunCode, name, email, programmeId) => pool.query(
     [neptunCode, name, email, programmeId]
 );
 
+// Students A and B on this semester's roster for their programme (user management Group 1: applying
+// needs it; a database seeded before the roster has them only in users.programme_id). What the
+// check adds or re-stamps is put back exactly at the end (restoreRoster), also after a crash.
+const rosterChanges = []; // { id, added: true } or { id, stamp: the previous last_seen_semester_id }
+const ensureOnRoster = async (student) => {
+    if (!student?.programme_id || !student.neptun_code) return;
+    const semester = (await pool.query(`SELECT ${SEMESTER_NOW} AS id`)).rows[0].id;
+    if (!semester) return;
+    const existing = (await pool.query(
+        'SELECT id, last_seen_semester_id FROM student_roster WHERE neptun_code = $1 AND programme_id = $2', [student.neptun_code, student.programme_id]
+    )).rows[0];
+    if (existing) {
+        if (existing.last_seen_semester_id === semester) return;
+        rosterChanges.push({ id: existing.id, stamp: existing.last_seen_semester_id });
+        await pool.query('UPDATE student_roster SET last_seen_semester_id = $2 WHERE id = $1', [existing.id, semester]);
+        return;
+    }
+    const added = (await pool.query(
+        `INSERT INTO student_roster (neptun_code, name, email, programme_id, last_seen_semester_id, source)
+         VALUES ($1, $2, lower($3), $4, $5, 'manual') RETURNING id`,
+        [student.neptun_code, student.name, student.email, student.programme_id, semester]
+    )).rows[0];
+    rosterChanges.push({ id: added.id, added: true });
+};
+const restoreRoster = async () => {
+    for (const change of rosterChanges.splice(0).reverse()) {
+        if (change.added) await pool.query('DELETE FROM student_roster WHERE id = $1', [change.id]);
+        else await pool.query('UPDATE student_roster SET last_seen_semester_id = $2 WHERE id = $1', [change.id, change.stamp]);
+    }
+};
+
 // ---------- section 4r: temporary extra reviewers (deleted at the end, also after a crash) ----------
 const STAFF_TEST_PREFIX = 'staff-link-';
 const removeTestStaff = async () => {
@@ -398,8 +429,13 @@ const loadTestData = async () => {
     // A reviewer's programme: the one they are the current main reviewer of (staff_programmes, round 2 Group 1)
     const users = (await pool.query(
         `SELECT u.id, u.role, u.email, u.name, u.neptun_code, u.deactivated_at,
-                COALESCE(u.programme_id, (SELECT sp.programme_id FROM staff_programmes sp
-                                          WHERE sp.user_id = u.id AND sp.role = 'main' AND sp.ended_at IS NULL ORDER BY sp.id LIMIT 1)) AS programme_id
+                -- a student's programme: their roster row for this semester (user management Group 1),
+                -- else (a database seeded before the roster) the old users.programme_id
+                COALESCE((SELECT r.programme_id FROM student_roster r WHERE u.role = 'student' AND r.neptun_code = u.neptun_code
+                          ORDER BY (r.last_seen_semester_id IS NOT DISTINCT FROM ${SEMESTER_NOW}) DESC, r.id LIMIT 1),
+                         u.programme_id,
+                         (SELECT sp.programme_id FROM staff_programmes sp
+                          WHERE sp.user_id = u.id AND sp.role = 'main' AND sp.ended_at IS NULL ORDER BY sp.id LIMIT 1)) AS programme_id
          FROM users u ORDER BY u.id`
     )).rows;
     // The programmes students can choose (a hidden one is not offered, e.g. an emptied duplicate)
@@ -464,6 +500,8 @@ const run = async () => {
     runStartedAt = (await pool.query('SELECT now() AS t')).rows[0].t;
     await ensureTestDomain();
     const d = await loadTestData();
+    await ensureOnRoster(d.studentA);
+    await ensureOnRoster(d.studentB);
     const A = tokenFor(d.studentA);
     const B = tokenFor(d.studentB);
     const R = tokenFor(d.reviewer);
@@ -746,7 +784,9 @@ const run = async () => {
     }
 
     // /me: only ever the logged-in person, never cached, never secrets
-    const ALLOWED_PROFILE_FIELDS = ['name', 'email', 'role', 'neptun_code', 'programme'];
+    // A student's programmes come from the roster (user management Group 1): code, names, whether they may apply now
+    const ALLOWED_PROFILE_FIELDS = ['name', 'email', 'role', 'neptun_code', 'programmes'];
+    const ALLOWED_PROGRAMME_FIELDS = ['code', 'name_en', 'name_hu', 'name_de', 'canApply'];
     const meA = await call('GET', 'me', { token: A });
     report(meA.status === 200 && meA.body?.user?.email === d.studentA.email && meA.body.user.neptun_code === d.studentA.neptun_code,
         "/me returns the logged-in student's own profile", `${meA.status}`);
@@ -755,7 +795,9 @@ const run = async () => {
     const meB = await call('GET', 'me', { token: B });
     report(meB.body?.user?.email === d.studentB.email && meB.body.user.email !== meA.body?.user?.email, '/me with B\'s token returns B, not A');
     const extraFields = Object.keys(meA.body?.user || {}).filter((key) => !ALLOWED_PROFILE_FIELDS.includes(key));
-    report(meA.body?.user && extraFields.length === 0, '/me returns no password, tokens or other hidden fields', extraFields.length ? `extra: ${extraFields.join(', ')}` : 'only name, email, role, Neptun code, programme');
+    report(meA.body?.user && extraFields.length === 0, '/me returns no password, tokens or other hidden fields', extraFields.length ? `extra: ${extraFields.join(', ')}` : 'only name, email, role, Neptun code, programmes');
+    const programmeFields = (meA.body?.user?.programmes || []).flatMap((p) => Object.keys(p)).filter((key) => !ALLOWED_PROGRAMME_FIELDS.includes(key));
+    report((meA.body?.user?.programmes || []).length > 0 && programmeFields.length === 0, "/me lists the student's programmes with only their code, names and whether they may apply", programmeFields.join(', ') || `${meA.body?.user?.programmes?.length} programme(s)`);
     report((meA.headers.get('cache-control') || '').includes('no-store'), '/me is sent with Cache-Control: no-store', meA.headers.get('cache-control') || 'missing');
 
     // Course list: a student only ever sees their own programme's courses, of the current
@@ -772,13 +814,15 @@ const run = async () => {
     report(same(idsIn(coursesB), await courseIdsOf(d.studentB.programme_id)), "Student B sees exactly B's programme's courses", `${idsIn(coursesB).length} courses`);
     if (d.studentA.programme_id === d.studentB.programme_id) {
         skip("A sees none of another programme's courses", 'students A and B are in the same programme');
-        skip('Course list ignores a programme in the address', 'same reason');
+        skip('Course list refuses another programme in the address', 'same reason');
     } else {
         const otherIds = await courseIdsOf(d.studentB.programme_id);
         report(!idsIn(coursesA).some((id) => otherIds.includes(id)), "A sees none of B's programme's courses");
         const programmeB = (await pool.query('SELECT code FROM programmes WHERE id = $1', [d.studentB.programme_id])).rows[0].code;
         const tricked = await call('GET', `pte-courses?programme=${programmeB}&programme_id=${d.studentB.programme_id}`, { token: A });
-        report(same(idsIn(tricked), ownA), 'Course list ignores a programme in the address', "still only A's programme");
+        // User management Group 1: the programme is chosen in the address, and must be one the student may apply for
+        report(tricked.status === 403 && tricked.code === 'NOT_ELIGIBLE_FOR_PROGRAMME' && idsIn(tricked).length === 0,
+            "Course list refuses another programme in the address", `${tricked.status} ${tricked.code || ''}`);
     }
     const extraCourseFields = [...new Set((coursesA.body?.courses || []).flatMap(Object.keys))]
         .filter((key) => !['id', 'course_code', 'course_name', 'credits'].includes(key));
@@ -4108,6 +4152,105 @@ const run = async () => {
         }
     }
 
+    section('4aj. Who may apply for what (user management Group 1): only programmes on this semester\'s list, chosen by the student, checked on the server');
+    {
+        const stamp = Date.now().toString(36).toUpperCase();
+        const semesterId = (await pool.query(`SELECT ${SEMESTER_NOW} AS id`)).rows[0].id;
+        const open = canSubmitNow(await call('GET', 'settings/status', { token: A }));
+        if (!semesterId || !open) {
+            skip('Who may apply for what', 'needs an open application period');
+        } else {
+            let student = null;
+            try {
+                const programme = async (letter) => {
+                    const id = (await pool.query(
+                        "INSERT INTO programmes (code, name_hu, name_en, name_de) VALUES ($1, 'Választás', 'Choice', 'Wahl') RETURNING id", [`${SHARING_PROGRAMME_PREFIX}${letter}${stamp}`.slice(0, 20)]
+                    )).rows[0].id;
+                    const course = (await pool.query(
+                        "INSERT INTO courses (programme_id, semester_id, course_code, course_name, credits, status) VALUES ($1, $2, $3, 'Choice course', 3, 'active') RETURNING id",
+                        [id, semesterId, `CH${letter}${stamp}`.slice(0, 20)]
+                    )).rows[0].id;
+                    return { id, course };
+                };
+                const X = await programme('X');
+                const Y = await programme('Y');
+                const neptunCode = `C${stamp.slice(-5)}`;
+                const email = `choice-${stamp.toLowerCase()}${TEST_DOMAIN}`;
+                student = (await pool.query(
+                    "INSERT INTO users (name, email, password, role, is_verified, neptun_code) VALUES ('Choice Student', $1, 'not-a-password-hash', 'student', true, $2) RETURNING id, role",
+                    [email, neptunCode]
+                )).rows[0];
+                const T = tokenFor(student);
+                const status = async () => (await call('GET', 'settings/status', { token: T })).body?.submission;
+                const courses = async (programmeId) => call('GET', `pte-courses${programmeId ? `?programme_id=${programmeId}` : ''}`, { token: T });
+                const courseIds = async (programmeId) => ((await courses(programmeId)).body?.courses || []).map((c) => c.id);
+                // B's files: past the programme and course checks, the file check still refuses, so nothing is ever saved
+                const form = (courseId, programmeId) => ({
+                    ...(programmeId ? { programme_id: programmeId } : {}),
+                    institutions: [{ name: 'Security Check University', country: 'AT', grading_file: d.fileOfB }],
+                    fulfilled_courses: [{ institution: 0, course_name: 'Security check', course_code: 'SC-1', credits: 60, credit_system: 'ECTS', grade: 'A', file: d.fileOfB, syllabus_file: d.fileOfB }],
+                    target_course_ids: [courseId],
+                });
+                const submit = (courseId, programmeId) => call('POST', 'applications', { token: T, json: form(courseId, programmeId) });
+                const saveDraft = (data) => call('PUT', 'drafts/mine', { token: T, json: { version: 1, data } });
+                const roster = (programmeId, stamped) => pool.query(
+                    `INSERT INTO student_roster (neptun_code, name, email, programme_id, last_seen_semester_id, source) VALUES ($1, 'Choice Student', $2, $3, $4, 'manual')
+                     ON CONFLICT ON CONSTRAINT student_roster_neptun_programme_key DO UPDATE SET last_seen_semester_id = EXCLUDED.last_seen_semester_id`,
+                    [neptunCode, email, programmeId, stamped ? semesterId : null]
+                );
+
+                // Not on this semester's list: can log in and see their history, cannot start anything
+                let s = await status();
+                report(s?.state === 'not_on_roster' && s.canSubmit === false && s.programmes?.length === 0, 'Not on the list: the status says so, nothing to apply for', `${s?.state}`);
+                await expect('Not on the list: submit', submit(X.course, X.id), 403, 'NOT_ON_ROSTER');
+                await expect('Not on the list: save a draft', saveDraft({}), 403, 'NOT_ON_ROSTER');
+                report((await courseIds()).length === 0, 'Not on the list: no courses offered');
+                await expect('Not on the list: their applications can still be read', call('GET', 'applications/mine', { token: T }), 200);
+                await roster(X.id, false);
+                s = await status();
+                const me = (await call('GET', 'me', { token: T })).body?.user;
+                report(s?.state === 'not_on_roster' && me?.programmes?.length === 1 && me.programmes[0].canApply === false,
+                    'On the list, but not in this semester\'s import: still cannot apply (the profile shows the programme, not open to apply)', `${s?.state} ${JSON.stringify(me?.programmes)}`);
+
+                // One programme on this semester's list: it is the one, chosen or not
+                await roster(X.id, true);
+                s = await status();
+                report(s?.canSubmit === true && s.programmes.map((p) => p.id).join() === String(X.id), 'On this semester\'s list for one programme: it is offered');
+                report((await courseIds()).join() === String(X.course), 'Its courses are offered without choosing');
+                await expect('One programme, none chosen: passes the programme and course checks', submit(X.course), 403, 'FILES_NOT_OWNED');
+                await expect("A course of another programme", submit(Y.course), 400, 'COURSE_NOT_IN_PROGRAMME');
+
+                // Two programmes: the student chooses; only these two
+                await roster(Y.id, true);
+                s = await status();
+                report(s?.programmes?.map((p) => p.id).sort().join() === [X.id, Y.id].sort().join(), 'Two programmes on the list: both offered');
+                report((await courseIds()).length === 0 && (await courseIds(Y.id)).join() === String(Y.course), 'Courses only for the chosen programme');
+                await expect('Courses of a programme they are not on the list for', courses(d.studentA.programme_id), 403, 'NOT_ELIGIBLE_FOR_PROGRAMME');
+                await expect('Two programmes, none chosen', submit(Y.course), 400, 'PROGRAMME_REQUIRED');
+                await expect('The second programme, its course: passes the programme and course checks', submit(Y.course, Y.id), 403, 'FILES_NOT_OWNED');
+                await expect('The second programme with the first one\'s course', submit(X.course, Y.id), 400, 'COURSE_NOT_IN_PROGRAMME');
+                await expect('A programme they are not on the list for', submit(X.course, d.studentA.programme_id), 403, 'NOT_ELIGIBLE_FOR_PROGRAMME');
+                await expect('A draft for the second programme', saveDraft({ programme_id: Y.id }), 200);
+                await expect('A draft with no programme chosen yet', saveDraft({}), 200);
+                await expect('A draft for a programme they are not on the list for', saveDraft({ programme_id: d.studentA.programme_id }), 403, 'NOT_ELIGIBLE_FOR_PROGRAMME');
+
+                // A hidden programme takes no new applications
+                await pool.query("UPDATE programmes SET status = 'hidden' WHERE id = $1", [Y.id]);
+                report((await status())?.programmes?.map((p) => p.id).join() === String(X.id), 'A hidden programme is no longer offered');
+                await expect('Applying for the hidden one', submit(Y.course, Y.id), 403, 'NOT_ELIGIBLE_FOR_PROGRAMME');
+                await pool.query("UPDATE programmes SET status = 'hidden' WHERE id = $1", [X.id]);
+                s = await status();
+                report(s?.state === 'programme_hidden' && s.canSubmit === false, 'Only hidden programmes on the list: the status says so');
+                await expect('Only hidden programmes: submit', submit(X.course, X.id), 403, 'PROGRAMME_HIDDEN');
+            } finally {
+                if (student) await pool.query('DELETE FROM application_drafts WHERE student_id = $1', [student.id]);
+                await removeTestStudents();
+                const removed = await removeSharingProgramme();
+                console.log(`(removed the temporary programmes of the choice check (${removed}), the student and their roster rows)`);
+            }
+        }
+    }
+
     section('5. Allowed reads still work -> 200');
     await expect('Student A reads own applications', call('GET', 'applications/mine', { token: A }), 200);
     await expect('Student B opens own file', call('GET', `uploads/${fileB}`, { token: B }), 200);
@@ -4274,6 +4417,11 @@ const run = async () => {
 
 // Removes this run's temporary applications and rate-limit rows and puts the drafts back, also after a crash
 const finish = async (ok) => {
+    try {
+        await restoreRoster();
+    } catch (err) {
+        console.error('Could not put back the roster rows of students A and B:', err.message);
+    }
     try {
         await removeTempApplications();
     } catch (err) {

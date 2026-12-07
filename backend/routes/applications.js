@@ -10,6 +10,7 @@ const { positiveInt } = require('../utils/validate');
 const inTransaction = require('../utils/transaction');
 const { semesterEndedSql } = require('../utils/semesters');
 const { periodFor, refuseUnlessSubmitting } = require('../utils/applicationPeriod');
+const { chooseProgramme } = require('../utils/roster');
 const { actorRoleOf, addEvent, listStudentApplications, getStudentApplication } = require('../utils/applicationEvents');
 const { programmeScopeOf, programmeHasReviewerSql, resolveReviewerView } = require('../utils/reviewers');
 const { DECIDABLE_STATUS, checkDecision, refusalFor } = require('../utils/decisions');
@@ -34,9 +35,10 @@ const SEMESTER_ENDED_REFUSAL = ['SEMESTER_ENDED', 'The semester has ended, so th
 // A student may withdraw an application while it is waiting: under review or waiting for their reply
 const WITHDRAWABLE_STATUSES = ['pending', 'needs_info'];
 
-// Submit an application. The student, their programme and the target courses' details all
-// come from the database; anything else in the request (student_id, programme_id,
-// target_course_id, system_note) is ignored. Institutions and fulfilled courses are stored only as
+// Submit an application. The student and the target courses' details come from the database.
+// The programme is the student's choice (programme_id), checked against their roster rows stamped
+// with the semester the application goes to (user management Group 1): only one they are eligible
+// for. Anything else in the request (student_id, target_course_id, system_note) is ignored. Institutions and fulfilled courses are stored only as
 // rebuilt from checked fields (utils/applicationForm.js).
 router.post('/applications', verifyToken, requireRole('student'), async (req, res) => {
     const { student_note } = req.body;
@@ -50,32 +52,32 @@ router.post('/applications', verifyToken, requireRole('student'), async (req, re
         const submission = await periodFor(pool, { userId: student_id });
         if (refuseUnlessSubmitting(res, submission)) return undefined;
 
-        // 0b. A hidden programme takes no new applications; its students keep their existing ones
-        //     (admin round Group 4). Checked before the form, so the student gets the real reason.
-        const own = (await pool.query(
-            'SELECT u.programme_id, p.status AS programme_status FROM users u LEFT JOIN programmes p ON p.id = u.programme_id WHERE u.id = $1',
-            [student_id]
-        )).rows[0];
-        if (own?.programme_status === 'hidden') {
-            return sendError(res, 403, 'PROGRAMME_HIDDEN', 'Your programme takes no new applications at the moment');
+        // 0b. The programme (user management Group 1): one the student is on this semester's list for.
+        //     Not on the list, or only for hidden programmes (they take no new applications, admin
+        //     round Group 4): refused with the real reason, before the form is checked. With several
+        //     programmes the student must choose; with one, it is that one.
+        const choice = await chooseProgramme(pool, student_id, submission.submitSemester.id, req.body.programme_id);
+        if (choice.error) {
+            const [status, code, message, field] = choice.error;
+            return sendError(res, status, code, message, { field });
         }
+        const programmeId = choice.programme.id;
 
         // 1. Every field rule at once (400 with all problems and their field paths)
         const form = validateApplicationForm(req.body);
         if (form.errors.length > 0) return sendValidationErrors(res, form.errors);
         const targetIds = form.targetCourseIds;
 
-        // 2. Every target course must belong to the student's own programme (read from the database).
+        // 2. Every target course must belong to the chosen programme (read from the database).
         // A course of another programme and an id that doesn't exist get the same answer.
         // The same query gives the snapshot that is saved, so it is exactly what was checked.
-        const programmeId = own?.programme_id;
         // ... and to the current semester (courses are imported per semester), and still offered
         // (hidden courses can't be picked, admin round Group 4)
         const found = await pool.query(
             "SELECT id, course_code, course_name, credits FROM courses WHERE id = ANY($1) AND programme_id = $2 AND semester_id = $3 AND status = 'active'",
             [targetIds, programmeId, submission.submitSemester.id]
         );
-        if (!programmeId || found.rows.length !== targetIds.length) {
+        if (found.rows.length !== targetIds.length) {
             return sendError(res, 400, 'COURSE_NOT_IN_PROGRAMME', 'A chosen course is not part of your programme', { field: 'target_course_ids' });
         }
         // Snapshot in the order the student chose them (kept as is if courses are re-imported later)

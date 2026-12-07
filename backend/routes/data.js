@@ -8,6 +8,7 @@ const { sendValidationErrors } = require('../utils/sendError');
 const { emailSettingsOf, checkEmailSettingsChange, saveEmailSettings } = require('../utils/emailSettings');
 const { COUNTRY_CODES } = require('../utils/countries');
 const { periodFor } = require('../utils/applicationPeriod');
+const { chooseProgramme, rosterProgrammesOf } = require('../utils/roster');
 
 // Used for the superadmin's "act as" lists (admin round Group 1) — superadmins intentionally excluded.
 // Deactivated reviewers are marked, because nobody can act as them.
@@ -53,19 +54,23 @@ router.get('/me', verifyToken, async (req, res) => {
     // Shared lab computers: the browser must not keep a copy of these details
     res.set('Cache-Control', 'no-store');
     try {
-        const result = await pool.query(
-            `SELECT u.name, u.email, u.role, u.neptun_code,
-                    p.code AS programme_code, p.name_en, p.name_hu, p.name_de
-             FROM users u
-             LEFT JOIN programmes p ON p.id = u.programme_id
-             WHERE u.id = $1`,
-            [req.user.id]
-        );
+        const result = await pool.query('SELECT u.name, u.email, u.role, u.neptun_code FROM users u WHERE u.id = $1', [req.user.id]);
         // verifyToken has just found this user, so a missing row means it was deleted in between
         if (result.rows.length === 0) return sendError(res, 401, 'ACCOUNT_GONE', 'Account no longer exists');
+        const user = result.rows[0];
 
-        const { programme_code: code, name_en, name_hu, name_de, ...user } = result.rows[0];
-        res.json({ success: true, user: { ...user, programme: code ? { code, name_en, name_hu, name_de } : null } });
+        // A student's programmes are their roster rows (user management Group 1), each saying whether
+        // they may apply for it now (stamped with the semester a new application would go to)
+        let programmes = [];
+        if (user.role === 'student') {
+            const period = await periodFor(pool, { userId: req.user.id });
+            const semester = period.submitSemester || period.semester;
+            programmes = (await rosterProgrammesOf(pool, req.user.id)).map((p) => ({
+                code: p.code, name_en: p.name_en, name_hu: p.name_hu, name_de: p.name_de,
+                canApply: !!semester && p.last_seen_semester_id === semester.id && p.status === 'active',
+            }));
+        }
+        res.json({ success: true, user: { ...user, programmes } });
     } catch (err) {
         console.error('Fetch own profile error:', err.message);
         sendError(res, 500, 'SERVER_ERROR', 'Fetch failed');
@@ -123,8 +128,9 @@ router.get('/countries', (req, res) => {
 });
 
 // PTE target courses for the application form.
-// Students get only their own programme's courses: the programme is read from the database
-// for the id in the checked token, never from the request (any query is ignored).
+// Students get only the courses of a programme they may apply for (user management Group 1):
+// ?programme_id= must be one of their eligible programmes for the semester (checked on the server;
+// without it, their only eligible programme). Not eligible: refused.
 // And only the current semester's (or, before it starts, the coming one's); between semesters
 // none (Group 3). Courses from before semesters (no semester) are never offered.
 // Reviewers and the superadmin still get every course for now (while the superadmin acts as a
@@ -135,17 +141,26 @@ router.get('/pte-courses', verifyToken, async (req, res) => {
         // or the open period's), otherwise the semester the period rule talks about
         const period = req.user.role === 'student' ? await periodFor(pool, { userId: req.user.id }) : null;
         const semester = period ? period.submitSemester || period.semester : null;
-        const result = req.user.role === 'student'
-            ? await pool.query(
-                `SELECT c.id, c.course_code, c.course_name, c.credits
-                 FROM courses c
-                 JOIN users u ON u.programme_id = c.programme_id
-                 JOIN programmes p ON p.id = u.programme_id AND p.status = 'active'
-                 WHERE u.id = $1 AND c.semester_id = $2 AND c.status = 'active'
+        let result;
+        if (req.user.role === 'student') {
+            const choice = await chooseProgramme(pool, req.user.id, semester ? semester.id : null, req.query.programme_id, { required: false });
+            // Not on this semester's list, or only hidden programmes: nothing to choose from (as before
+            // for a hidden programme); a programme they may not apply for: refused
+            if (choice.error && ['NOT_ON_ROSTER', 'PROGRAMME_HIDDEN'].includes(choice.error[1])) return res.json({ success: true, courses: [] });
+            if (choice.error) {
+                const [status, code, message, field] = choice.error;
+                return sendError(res, status, code, message, { field });
+            }
+            if (!choice.programme) return res.json({ success: true, courses: [] }); // several programmes, none chosen yet
+            result = await pool.query(
+                `SELECT c.id, c.course_code, c.course_name, c.credits FROM courses c
+                 WHERE c.programme_id = $1 AND c.semester_id = $2 AND c.status = 'active'
                  ORDER BY c.course_code`,
-                [req.user.id, semester ? semester.id : null]
-            )
-            : await pool.query('SELECT id, course_code, course_name, credits FROM courses ORDER BY course_code');
+                [choice.programme.id, semester.id]
+            );
+        } else {
+            result = await pool.query('SELECT id, course_code, course_name, credits FROM courses ORDER BY course_code');
+        }
         res.json({ success: true, courses: result.rows });
     } catch (err) {
         console.error('Fetch courses error:', err.message);
