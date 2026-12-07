@@ -1,6 +1,7 @@
 // Keeping one programme from turning into two (fixes, Group 1b; migration 026). Used by the Neptun
-// import (step 1: the programme chosen before the CSV; step 3: every row checked against it) and by
-// the add-programme form, so both follow the same rules.
+// import (step 1: the programme chosen before the CSV; step 3: every row checked against it), by
+// the add-programme form and by the roster import (classifyProgramme: a file with several
+// programmes), so all of them follow the same rules.
 //
 //   Names are compared after trimming, collapsing spaces, and ignoring case and accents:
 //   "Civil  Engineering " = "civil engineering", "Építőmérnöki" = "Epitomernoki".
@@ -104,6 +105,34 @@ const rowMatches = (chosen, written) => {
 };
 
 /**
+ * Which existing programme a file's programme means, when the file may hold several programmes (the
+ * roster import, user management Group 1). Never creates one. Built on findLookalikes, so it follows
+ * the same rules as the course import and the add-programme form:
+ *   match      its code is exactly one programme's code (or one of its other codes), and its name
+ *              (when given) is no OTHER programme's name
+ *   ambiguous  stop and ask: its name is another programme's name than its code says, or the same
+ *              name with a different code (same name, code not known)
+ *   unknown    stop and ask: no programme has its code or name; look-alike codes are suggestions
+ * The admin's answer for ambiguous / unknown: an existing programme (its code saved with saveAlias)
+ * or skip the rows.
+ * @param {Array} programmes  from loadProgrammes (hidden programmes included: status is shown)
+ * @param {{ code: string, name_hu?, name_en?, name_de? }} written  as in the file (one name column
+ *   may be given as name_hu: names are compared across every language)
+ * @returns {{ kind: 'match', programme: object } | { kind: 'ambiguous' | 'unknown', candidates: Array }}
+ *   candidates: findLookalikes' entries (id, code, names, status, aliases, reasons), most alike first
+ */
+const classifyProgramme = (programmes, written) => {
+    const candidates = findLookalikes(programmes, written);
+    const byCode = candidates.filter((c) => c.reasons.includes('same_code'));
+    const byNameElsewhere = candidates.filter((c) => c.reasons.includes('same_name') && !c.reasons.includes('same_code'));
+    if (byCode.length === 1 && byNameElsewhere.length === 0) {
+        return { kind: 'match', programme: programmes.find((p) => p.id === byCode[0].id) };
+    }
+    if (byCode.length > 0 || byNameElsewhere.length > 0) return { kind: 'ambiguous', candidates };
+    return { kind: 'unknown', candidates };
+};
+
+/**
  * Saves `code` as another code of the programme (inside the caller's transaction). Refused when the
  * code is already a programme's own code or another programme's alias. Returns { added } or { error }.
  */
@@ -122,5 +151,5 @@ const saveAlias = async (client, programmeId, code, actorId = null) => {
 
 module.exports = {
     LANGUAGES, PREFIX_MIN, PROGRAMME_CODE, normalizeName, normalizeCode, loadProgrammes, findLookalikes,
-    checkNewProgramme, cleanNewProgramme, rowMatches, saveAlias,
+    checkNewProgramme, cleanNewProgramme, rowMatches, classifyProgramme, saveAlias,
 };
