@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import downloadPdf from '../downloadPdf';
-import { getErrorMessage, unpackBlobError } from '../errorMessage';
+import { getErrorMessage } from '../errorMessage';
 
 // "Download PDF" of one of the student's own applications (fixes 4a): the server makes it with only
 // what the student may see (GET /api/applications/mine/:id/pdf), saved as application-<id>.pdf.
@@ -14,7 +14,7 @@ const StudentPdfButton = ({ applicationId, course = '', large = false }) => {
         try {
             await downloadPdf(`applications/mine/${applicationId}/pdf`, `application-${applicationId}.pdf`);
             setState('');
-        } catch (err) { setState(getErrorMessage(await unpackBlobError(err), t, 'pdf_download_failed')); }
+        } catch (err) { setState(getErrorMessage(err, t, 'pdf_download_failed')); }
     };
     return (
         <span style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import http from '../../http';
-import { getErrorMessage, unpackBlobError } from '../../errorMessage';
+import { getErrorMessage } from '../../errorMessage';
 import { programmeName } from '../../programmeName';
 import { card, input, label, smallButton, td, th } from './adminStyles';
 import { chartColorForStatus } from '../../theme/statusCues';
@@ -53,7 +53,7 @@ const Analytics = () => {
             link.click();
             link.remove();
             window.URL.revokeObjectURL(url);
-        } catch (err) { setError(getErrorMessage(await unpackBlobError(err), t, 'analytics_export_failed')); }
+        } catch (err) { setError(getErrorMessage(err, t, 'analytics_export_failed')); }
     };
     const exportButton = (table) => <button type="button" onClick={() => exportCsv(table)} style={smallButton()}>{t('past_export_csv')}</button>;
     const days = (value) => (value === null || value === undefined ? '—' : t('analytics_days', { value: value.toLocaleString(language, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) }));

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import http from '../../http';
-import { getErrorMessage, unpackBlobError } from '../../errorMessage';
+import { getErrorMessage } from '../../errorMessage';
 import downloadPdf from '../../downloadPdf';
 import { programmeName } from '../../programmeName';
 import FileLink from './FileLink';
@@ -46,7 +46,7 @@ const ApplicationDetails = ({ appId, onDecide, readOnly = false, url = null, pdf
         try {
             await downloadPdf(pdfUrl || `reviewer/applications/${appId}/pdf`, `application_${appId}.pdf`);
             setPdfState('');
-        } catch (err) { setPdfState(getErrorMessage(await unpackBlobError(err), t, 'pdf_download_failed')); }
+        } catch (err) { setPdfState(getErrorMessage(err, t, 'pdf_download_failed')); }
     };
 
     useEffect(() => {

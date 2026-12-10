@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import http from '../../http';
-import { getErrorMessage, unpackBlobError } from '../../errorMessage';
+import { getErrorMessage } from '../../errorMessage';
 import { formatDate, formatDateTime } from '../../dates';
 import ApplicationDetails from '../reviewer/ApplicationDetails';
 import TermArchive from '../TermArchive';
@@ -66,7 +66,7 @@ const PastSemesters = () => {
         setError('');
         try {
             saveBlob(await http.get(path, { searchParams, timeout: 120000 }).blob(), fileName);
-        } catch (err) { setError(getErrorMessage(await unpackBlobError(err), t, 'past_download_failed')); }
+        } catch (err) { setError(getErrorMessage(err, t, 'past_download_failed')); }
     };
     const regenerate = async () => {
         setBusy(true);

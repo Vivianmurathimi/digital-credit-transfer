@@ -2,7 +2,7 @@ import http from './http';
 
 // Downloads a PDF the server makes on request (round 2 Group 1: a reviewer's book, one
 // application's PDF) and saves it under the server's file name. The server checks who may have it.
-// Throws the request error (unpack it with errorMessage.js unpackBlobError).
+// Throws the request error; ky has already read the server's { error, code } into err.data.
 const fileNameOf = (response, fallback) => {
     const header = response.headers.get('content-disposition') || '';
     const star = header.match(/filename\*=UTF-8''([^;]+)/i);

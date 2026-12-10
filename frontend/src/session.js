@@ -1,7 +1,7 @@
 import { showNotice } from './notice';
 
 // Everything about the login session lives here, so every part of the app
-// (the ky client, the old axios client, the session keeper, Log Out) handles it the same way.
+// (the ky client, the session keeper, Log Out) handles it the same way.
 
 const TOKEN_KEY = 'token';
 const ROLE_KEY = 'role';
@@ -135,7 +135,7 @@ export const clearSession = (reasonCode = null) => {
 };
 
 /**
- * Shared reaction to a failed request, used by both the ky client and the axios bridge:
+ * Shared reaction to a failed request, used by the ky client (src/http.js):
  * - 401: log out with the reason, EXCEPT a wrong password on the login page (INVALID_CREDENTIALS)
  * - 403 FORBIDDEN_ROLE: generic "You are not allowed to do this." banner
  * - every other error is left to the page, which shows its own translated message
