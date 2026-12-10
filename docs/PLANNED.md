@@ -84,3 +84,9 @@ Things deliberately left for later, with the reason and the round they belong to
 - ~~The committee deadline, its summary, reminders and alert; the close blocker~~ **(done, Part F, migration 024).**
 - ~~PDFs, analytics, seed and demo, docs~~ **(done, Part G).**
 - **Later:** a committee member can't reopen a step (by design); if that's ever needed, an admin override with its own history kind.
+
+## User management
+
+- **Drop `users.programme_id`.** Since Group 1 (migration 032) a student's programmes are their `student_roster` rows; the column is optional, registration no longer writes it and nothing reads it. Remove it (and its rules) in a cleanup migration.
+- **Until application snapshots exist (Group 2), a name change from Neptun also changes the name shown on old applications.** The roster import updates the account's name (Neptun wins), and applications, PDFs and the term book read the student's current name.
+- **A dedicated admin "change email" action** (a later group). Today only the roster import changes a registered student's email (Neptun wins, with a notice to the new address); the manual add and approving an access request refuse an email that differs from the student's existing one. The action should be logged and send a notice to both the old and the new address.

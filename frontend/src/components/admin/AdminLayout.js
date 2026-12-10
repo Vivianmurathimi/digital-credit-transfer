@@ -12,7 +12,8 @@ import Analytics from './Analytics';
 import ActAs from './ActAs';
 import StaffAccess from '../StaffAccess';
 import ReviewerSharing from './ReviewerSharing';
-import StudentProgrammes from '../StudentProgrammes';
+import RosterStudents from './RosterStudents';
+import AccessRequests from './AccessRequests';
 import AllowedDomains from '../AllowedDomains';
 
 // The admin dashboard (admin round Group 5, B4): a side menu, and only the chosen section below it.
@@ -67,7 +68,8 @@ const AdminLayout = ({ onActingStarted }) => {
         // The staff list and the sharing panel reload each other (staffVersion) after a change
         reviewers: <><StaffAccess role="reviewer" version={staffVersion} onChange={staffChanged} /><ReviewerSharing version={staffVersion} onChange={staffChanged} /><ActAs role="reviewer" onActingStarted={startActing} /></>,
         committee: <><StaffAccess role="committee" version={staffVersion} onChange={staffChanged} /><ActAs role="committee" onActingStarted={startActing} /></>,
-        students: <><StudentProgrammes /><ActAs role="student" onActingStarted={startActing} /></>,
+        // User management Group 1: the requests for access first (the badge counts them), then the students' programmes
+        students: <><AccessRequests onChange={refresh} /><RosterStudents onChange={refresh} /><ActAs role="student" onActingStarted={startActing} /></>,
         admins: <StaffAccess role="superadmin" onChange={refresh} />,
         domains: <AllowedDomains onChange={refresh} />,
     }[section.id];

@@ -8,7 +8,7 @@ require('dotenv').config();
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { buildEmail, buildReviewerEmail, buildReviewerSummaryEmail, buildAdminEmail, buildCommitteeEmail, buildCommitteeSummaryEmail, gradeLabel } = require('../utils/emailTemplates');
+const { buildEmail, buildRosterEmail, buildReviewerEmail, buildReviewerSummaryEmail, buildAdminEmail, buildCommitteeEmail, buildCommitteeSummaryEmail, gradeLabel } = require('../utils/emailTemplates');
 
 const LANGUAGES = ['hu', 'en', 'de'];
 
@@ -125,4 +125,28 @@ test("the committee's emails (round 2 Group 2 Part F): reminders, daily summary,
     }
     assert.equal(buildCommitteeEmail('nothing', 'en', { name: 'x' }), null);
     assert.ok(buildCommitteeSummaryEmail('en', { name: 'x', decisions: Array(35).fill({ student: 's', course: 'c', programme: 'p' }) }).html.includes('and 5 more'));
+});
+
+test('the roster emails (user management Group 1): email changed, access approved (open or closed), rejected with the reason; every language, escaped', () => {
+    const opensAt = new Date('2093-02-01T07:00:00Z'); // 08:00 on 1 February in Budapest
+    const texts = new Set();
+    for (const lang of LANGUAGES) {
+        const changed = buildRosterEmail('emailChanged', lang, { name: 'Kiss <Anna>', email: 'new<x>@students.example' });
+        assert.ok(changed.subject && changed.html.includes('new&lt;x&gt;@students.example') && !changed.html.includes('<Anna>'), `${lang}: the new address, escaped`);
+        assert.ok(changed.html.includes('/login'), `${lang}: to the login page`);
+
+        const open = buildRosterEmail('accessApproved', lang, { name: 'A', canRegister: true });
+        const closed = buildRosterEmail('accessApproved', lang, { name: 'A', canRegister: false, opensAt });
+        const closedNoDate = buildRosterEmail('accessApproved', lang, { name: 'A', canRegister: false });
+        assert.ok(open.html.includes('/register') && closed.html.includes('/register'), `${lang}: to the registration page`);
+        assert.notEqual(open.html, closed.html, `${lang}: closed says something else than "register now"`);
+        assert.ok(/08:00/.test(closed.html) && !/08:00/.test(closedNoDate.html), `${lang}: the opening time in Budapest time, when known`);
+
+        const rejected = buildRosterEmail('accessRejected', lang, { name: 'A', reason: 'Not a <PTE> student\nsecond line' });
+        assert.ok(rejected.html.includes('Not a &lt;PTE&gt; student<br>second line'), `${lang}: the reason, escaped, line breaks kept`);
+        assert.ok(rejected.html.includes('/request-access'), `${lang}: a new request`);
+        for (const email of [changed, open, closed, rejected]) texts.add(email.subject);
+    }
+    assert.equal(texts.size, 4 * LANGUAGES.length - LANGUAGES.length, 'each email has its own subject in each language (approved open and closed share one)');
+    assert.equal(buildRosterEmail('emailChanged', 'fr', { name: 'A', email: 'a@b.example' }).subject, buildRosterEmail('emailChanged', 'hu', { name: 'A', email: 'a@b.example' }).subject, 'unknown language: Hungarian');
 });

@@ -12,7 +12,7 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const pool = require('../db');
 const inTransaction = require('../utils/transaction');
-const { normalizeName, findLookalikes, rowMatches } = require('../utils/programmeMatch');
+const { normalizeName, findLookalikes, rowMatches, classifyProgramme } = require('../utils/programmeMatch');
 const { readNeptunFile, resolveProgramme, buildPreview, applyImport } = require('../utils/neptun/catalogue');
 
 const PREFIX = 'ZQX';
@@ -83,6 +83,36 @@ test('the rules: names ignore case, accents and spaces; codes alike from 3 chara
     assert.ok(rowMatches(civ, { code: 'CE' }), 'a row with one of its other codes matches');
     assert.ok(rowMatches(civ, { code: 'XYZ', name_en: 'civil  engineering' }), 'a row with its name matches');
     assert.ok(!rowMatches(civ, { code: 'CIVIL', name_hu: 'Valami más' }), 'a look-alike code alone does not match');
+});
+
+test('a file with several programmes (the roster): match, ambiguous or unknown, never a new programme', () => {
+    const civ = { id: 1, code: 'CIV', name_hu: 'Építőmérnöki', name_en: 'Civil Engineering', name_de: 'Bauingenieurwesen', status: 'active', aliases: ['CE'] };
+    const mech = { id: 2, code: 'MECH', name_hu: 'Gépészmérnöki', name_en: 'Mechanical Engineering', name_de: 'Maschinenbau', status: 'hidden', aliases: [] };
+    const programmes = [civ, mech];
+    const classify = (written) => classifyProgramme(programmes, written);
+    const codes = (result) => result.candidates.map((c) => c.code);
+
+    // match: by its code or one of its other codes, with or without a name
+    assert.equal(classify({ code: 'civ' }).programme, civ, 'its code, any case, no name');
+    assert.equal(classify({ code: 'CE', name_hu: 'Civil  engineering' }).programme, civ, 'another code of it, its own name');
+    assert.equal(classify({ code: 'CIV', name_hu: 'Valami más' }).kind, 'match', 'its code with a name nobody has');
+    assert.equal(classify({ code: 'MECH' }).programme, mech, 'a hidden programme is matched too');
+
+    // ambiguous: the same name with a different code, or a code and a name of two programmes
+    const sameName = classify({ code: 'EPITO', name_hu: 'Építőmérnöki' });
+    assert.equal(sameName.kind, 'ambiguous', 'same name, different code: stop and ask');
+    assert.deepEqual(codes(sameName), ['CIV']);
+    assert.deepEqual(sameName.candidates[0].reasons, ['same_name']);
+    const twoProgrammes = classify({ code: 'CIV', name_en: 'Mechanical Engineering' });
+    assert.equal(twoProgrammes.kind, 'ambiguous', 'the code says CIV, the name says MECH');
+    assert.deepEqual(codes(twoProgrammes), ['CIV', 'MECH'], 'the code match first');
+
+    // unknown: nothing has its code or name; a look-alike code is only a suggestion
+    const lookalike = classify({ code: 'CIVIL', name_hu: 'Valami más' });
+    assert.equal(lookalike.kind, 'unknown');
+    assert.deepEqual(codes(lookalike), ['CIV'], 'CIVIL looks like CIV');
+    assert.deepEqual(lookalike.candidates[0].reasons, ['similar_code']);
+    assert.deepEqual(classify({ code: 'ZZZ', name_hu: 'Ismeretlen szak' }), { kind: 'unknown', candidates: [] });
 });
 
 test('an exact-match import goes straight through', async () => {

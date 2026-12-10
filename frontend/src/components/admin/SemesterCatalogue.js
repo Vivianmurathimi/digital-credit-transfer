@@ -4,6 +4,7 @@ import http from '../../http';
 import { getErrorMessage } from '../../errorMessage';
 import Semesters from './Semesters';
 import CatalogueImport from './CatalogueImport';
+import RosterImport from './RosterImport';
 import Catalogue from './Catalogue';
 
 // The Semester and Programmes & Courses sections of the admin menu (admin round Groups 4 and 5).
@@ -49,6 +50,8 @@ export const CatalogueSection = ({ onChange = () => {} }) => {
             <LoadError error={error} />
             <CatalogueImport semesters={semesters} onImported={() => { load(); setReloadKey((k) => k + 1); onChange(); }} />
             <Catalogue semesters={semesters} reloadKey={reloadKey} onChange={onChange} />
+            {/* The student list from Neptun (user management Group 1): on the same page as the course import */}
+            <RosterImport semesters={semesters} onImported={() => { setReloadKey((k) => k + 1); onChange(); }} />
         </>
     );
 };

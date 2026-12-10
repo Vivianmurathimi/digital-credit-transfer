@@ -341,7 +341,8 @@ router.get('/admin/summary', ...adminOnly, async (req, res) => {
                     (SELECT count(*)::int FROM programmes_needing WHERE no_main) AS programmes_without_main,
                     (SELECT count(*)::int FROM programmes_needing WHERE no_courses) AS programmes_without_courses,
                     (SELECT count(*)::int FROM allowed_domains) AS domains,
-                    (SELECT count(*)::int FROM semesters WHERE status = 'setup') AS setup_semesters`,
+                    (SELECT count(*)::int FROM semesters WHERE status = 'setup') AS setup_semesters,
+                    (SELECT count(*)::int FROM access_requests WHERE status = 'open') AS access_requests`,
             [catalogueSemester]
         );
         const r = rows[0];
@@ -364,6 +365,8 @@ router.get('/admin/summary', ...adminOnly, async (req, res) => {
                 domains: r.domains,
                 lateAccessActive: sum('lateAccess'),
                 setupSemesters: r.setup_semesters,
+                // Requests for access waiting for the admin (user management Group 1): the Students badge
+                accessRequests: r.access_requests,
             },
         });
     } catch (err) {

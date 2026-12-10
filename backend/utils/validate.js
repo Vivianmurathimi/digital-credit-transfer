@@ -27,4 +27,16 @@ const requireIdParam = (name = 'id') => (req, res, next) => {
     return next();
 };
 
-module.exports = { positiveInt, requireIdParam };
+// A JSON form field (multipart sends text): the object, null when missing, or false when it is not
+// an object. Used by the file imports (the Neptun catalogue and the roster).
+const jsonField = (text) => {
+    if (text === undefined || text === '') return null;
+    try {
+        const value = JSON.parse(text);
+        return value && typeof value === 'object' && !Array.isArray(value) ? value : false;
+    } catch {
+        return false;
+    }
+};
+
+module.exports = { positiveInt, requireIdParam, jsonField };

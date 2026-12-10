@@ -15,4 +15,7 @@ test('badges show only when their condition is true', () => {
     expect(badgeFor('reviewers', { ...calm, programmesWithoutReviewer: 2 })).toBe('2');
     expect(badgeFor('domains', { ...calm, domains: 0 })).toBe('!');
     expect(badgeFor('semesters', { ...calm, activeSemester: null })).toBe('!');
+    // User management Group 1: the open requests for access
+    expect(badgeFor('students', { ...calm, accessRequests: 2 })).toBe('2');
+    expect(badgeFor('students', { ...calm, accessRequests: 0 })).toBeNull();
 });

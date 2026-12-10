@@ -4,9 +4,9 @@
  *   npm test
  *
  * Uses the database from backend/.env (run "npm run migrate" first). It adds test semesters far in
- * the future (2099, its last day the day winter time starts; and 2098), its own test applications,
- * and changes the drafts of two test students; at the end it deletes what it added and puts the
- * drafts back.
+ * the future (2099, its last day the day winter time starts; and 2098), its own temporary programme
+ * and two students (@semester-jobs-test.invalid) with their applications and drafts; at the end it
+ * deletes all of it. No real student is read or changed.
  * Every job run is limited to the test's own applications and these two students' drafts
  * (`only`, `onlyDraftsOf`), so real data is never touched, and no email is sent.
  */
@@ -43,7 +43,7 @@ let semesterId;
 let raceSemesterId; // a second test semester for two closes at once
 let students;
 let admin;
-let draftBackup;
+let programmeId;
 let laterSemesterId; // a semester whose application period is still to come: drafts belong to it
 const created = [];
 
@@ -77,9 +77,19 @@ const hasDraft = async (student) => (await pool.query('SELECT 1 FROM application
 
 before(async () => {
     if (process.env.NODE_ENV === 'production') throw new Error('Not on a production database');
-    students = (await pool.query("SELECT id, programme_id FROM users WHERE role = 'student' AND programme_id IS NOT NULL ORDER BY id LIMIT 2")).rows;
-    assert.equal(students.length, 2, 'needs two students with a programme (npm run seed:dev)');
-    draftBackup = (await pool.query('SELECT * FROM application_drafts WHERE student_id = ANY($1)', [draftStudents()])).rows;
+    // Its own temporary programme and two students (@semester-jobs-test.invalid): never real ones
+    const tag = Date.now().toString(36).toUpperCase();
+    programmeId = (await pool.query(
+        "INSERT INTO programmes (code, name_hu, name_en, name_de, status) VALUES ($1, 'Zqs', 'Zqs', 'Zqs', 'hidden') RETURNING id", [`ZQS${tag}`.slice(0, 20)]
+    )).rows[0].id;
+    students = [];
+    for (const letter of ['S', 'T']) {
+        students.push((await pool.query(
+            `INSERT INTO users (name, email, password, role, is_verified, neptun_code, programme_id)
+             VALUES ($1, $2, 'not-a-password-hash', 'student', true, $3, $4) RETURNING id, programme_id`,
+            [`Semester Jobs Test ${letter}`, `sj-${letter.toLowerCase()}-${tag.toLowerCase()}@semester-jobs-test.invalid`, `${letter}${tag.slice(-5)}`, programmeId]
+        )).rows[0]);
+    }
     semesterId = (await pool.query(
         `INSERT INTO semesters (name, status, applications_open_at, applications_close_at, review_end_at, end_date)
          VALUES ($1, 'setup', '2099-09-01'::timestamp AT TIME ZONE 'Europe/Budapest', $3, $4, $2) RETURNING id`,
@@ -105,12 +115,14 @@ after(async () => {
     if (created.length) await pool.query('DELETE FROM applications WHERE id = ANY($1)', [created]);
     await removeFixtureCourses(pool); // their courses (migration 028), before programmes and semesters
     await pool.query('DELETE FROM late_access WHERE semester_id = ANY($1)', [[semesterId, raceSemesterId, laterSemesterId]]);
-    await pool.query('DELETE FROM semesters WHERE id = ANY($1)', [[semesterId, raceSemesterId, laterSemesterId]]);
-    // The two students' drafts exactly as they were
-    await pool.query('DELETE FROM application_drafts WHERE student_id = ANY($1)', [draftStudents()]);
-    for (const d of draftBackup) {
-        await pool.query('INSERT INTO application_drafts (student_id, version, data, updated_at) VALUES ($1, $2, $3, $4)', [d.student_id, d.version, d.data, d.updated_at]);
+    // The temporary students, their drafts and reminder records, then their programme
+    if (students?.length) {
+        await pool.query('DELETE FROM draft_reminders WHERE student_id = ANY($1)', [draftStudents()]);
+        await pool.query('DELETE FROM application_drafts WHERE student_id = ANY($1)', [draftStudents()]);
+        await pool.query('DELETE FROM users WHERE id = ANY($1)', [draftStudents()]);
     }
+    await pool.query('DELETE FROM semesters WHERE id = ANY($1)', [[semesterId, raceSemesterId, laterSemesterId]]);
+    if (programmeId) await pool.query('DELETE FROM programmes WHERE id = $1', [programmeId]);
     await pool.end();
 });
 

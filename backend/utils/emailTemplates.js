@@ -467,6 +467,123 @@ const buildAccountEmail = (type, lang, { url, programme = '', deadline = null })
     return { subject: words.subject, html };
 };
 
+// The student roster (user management Group 1):
+//   emailChanged    Neptun wins: the roster import changed the account's login email (sent to the new address)
+//   accessApproved  the request for access was approved: register now, or once the period opens
+//   accessRejected  the request was not approved, with the admin's reason
+const rosterTemplates = {
+    hu: {
+        emailChanged: {
+            subject: 'Megváltozott a bejelentkezési e-mail-címe – PTE Kreditátvitel',
+            heading: 'Új bejelentkezési e-mail-cím',
+            text: (email) => `A Neptunból kapott hallgatói lista alapján PTE Kreditátviteli fiókjának bejelentkezési e-mail-címe mostantól: ${email}. Ezentúl ezzel a címmel jelentkezzen be. Ha úgy gondolja, hogy ez hiba, forduljon az adminisztrátorhoz.`,
+            button: 'Bejelentkezés',
+        },
+        accessApproved: {
+            subject: 'Hozzáférési kérelmét elfogadták – PTE Kreditátvitel',
+            heading: 'Felkerült a hallgatói listára',
+            open: 'Hozzáférési kérelmét elfogadtuk: felkerült a hallgatói listára. Most már regisztrálhat a Neptun-kódjával és ezzel az e-mail-címmel.',
+            closed: (date) => `Hozzáférési kérelmét elfogadtuk: felkerült a hallgatói listára. A jelentkezési időszak most zárva van. Regisztrálni akkor tud a Neptun-kódjával és ezzel az e-mail-címmel, amikor a jelentkezési időszak megnyílik${date ? ` (${date}, budapesti idő)` : ''}.`,
+            buttonOpen: 'Regisztráció',
+            buttonClosed: 'A regisztrációs oldal',
+        },
+        accessRejected: {
+            subject: 'Hozzáférési kérelmét elutasították – PTE Kreditátvitel',
+            heading: 'Hozzáférési kérelem elutasítva',
+            text: 'Hozzáférési kérelmét az adminisztrátor nem fogadta el.',
+            reasonTitle: 'Indoklás:',
+            after: 'Ha kérdése van, forduljon az adminisztrátorhoz. Új kérelmet is beküldhet.',
+            button: 'Új kérelem',
+        },
+    },
+    en: {
+        emailChanged: {
+            subject: 'Your login email has changed – PTE Credit Transfer',
+            heading: 'New login email address',
+            text: (email) => `Following the student list from Neptun, the login email address of your PTE Credit Transfer account is now: ${email}. Please log in with this address from now on. If you think this is a mistake, contact the administrator.`,
+            button: 'Log in',
+        },
+        accessApproved: {
+            subject: 'Your access request was approved – PTE Credit Transfer',
+            heading: 'You are on the student list',
+            open: 'Your request for access was approved: you are now on the student list. You can register now with your Neptun code and this email address.',
+            closed: (date) => `Your request for access was approved: you are now on the student list. The application period is closed at the moment. You can register with your Neptun code and this email address once the application period opens${date ? ` (${date}, Budapest time)` : ''}.`,
+            buttonOpen: 'Register',
+            buttonClosed: 'Go to the registration page',
+        },
+        accessRejected: {
+            subject: 'Your access request was not approved – PTE Credit Transfer',
+            heading: 'Access request not approved',
+            text: 'Your request for access was not approved by the administrator.',
+            reasonTitle: 'Reason:',
+            after: 'If you have questions, contact the administrator. You can also send a new request.',
+            button: 'New request',
+        },
+    },
+    de: {
+        emailChanged: {
+            subject: 'Ihre Anmelde-E-Mail-Adresse wurde geändert – PTE-Kreditübertragung',
+            heading: 'Neue Anmelde-E-Mail-Adresse',
+            text: (email) => `Laut der Studierendenliste aus Neptun lautet die Anmelde-E-Mail-Adresse Ihres PTE-Kreditübertragungskontos jetzt: ${email}. Bitte melden Sie sich ab sofort mit dieser Adresse an. Falls Sie dies für einen Fehler halten, wenden Sie sich an den Administrator.`,
+            button: 'Anmelden',
+        },
+        accessApproved: {
+            subject: 'Ihr Zugangsantrag wurde genehmigt – PTE-Kreditübertragung',
+            heading: 'Sie stehen jetzt auf der Studierendenliste',
+            open: 'Ihr Zugangsantrag wurde genehmigt: Sie stehen jetzt auf der Studierendenliste. Sie können sich jetzt mit Ihrem Neptun-Code und dieser E-Mail-Adresse registrieren.',
+            closed: (date) => `Ihr Zugangsantrag wurde genehmigt: Sie stehen jetzt auf der Studierendenliste. Der Antragszeitraum ist derzeit geschlossen. Sie können sich mit Ihrem Neptun-Code und dieser E-Mail-Adresse registrieren, sobald der Antragszeitraum beginnt${date ? ` (${date}, Budapester Zeit)` : ''}.`,
+            buttonOpen: 'Registrieren',
+            buttonClosed: 'Zur Registrierungsseite',
+        },
+        accessRejected: {
+            subject: 'Ihr Zugangsantrag wurde abgelehnt – PTE-Kreditübertragung',
+            heading: 'Zugangsantrag abgelehnt',
+            text: 'Ihr Zugangsantrag wurde vom Administrator nicht genehmigt.',
+            reasonTitle: 'Begründung:',
+            after: 'Bei Fragen wenden Sie sich an den Administrator. Sie können auch einen neuen Antrag senden.',
+            button: 'Neuer Antrag',
+        },
+    },
+};
+
+// Where each roster email's button goes (pages of the frontend)
+const ROSTER_PAGES = { emailChanged: '/login', accessApproved: '/register', accessRejected: '/request-access' };
+
+/**
+ * A roster email (user management Group 1), in the person's language (falls back to Hungarian).
+ * Everything the person or the admin typed is escaped.
+ * @param {'emailChanged'|'accessApproved'|'accessRejected'} type
+ * @param {{ name: string, email?: string, canRegister?: boolean, opensAt?: Date|null, reason?: string }} data
+ * @returns {{ subject: string, html: string }}
+ */
+const buildRosterEmail = (type, lang, { name, email = '', canRegister = true, opensAt = null, reason = '' }) => {
+    const language = normalizeLanguage(lang);
+    const words = rosterTemplates[language][type];
+    const shared = common[language];
+    const url = escapeHtml(`${FRONTEND_URL}${ROSTER_PAGES[type]}`);
+    let body;
+    let button;
+    if (type === 'emailChanged') {
+        body = `<p>${escapeHtml(words.text(email))}</p>`;
+        button = words.button;
+    } else if (type === 'accessApproved') {
+        body = `<p>${escapeHtml(canRegister ? words.open : words.closed(opensAt ? formatDeadline(opensAt, language) : ''))}</p>`;
+        button = canRegister ? words.buttonOpen : words.buttonClosed;
+    } else {
+        body = `<p>${escapeHtml(words.text)}</p>${noteBlock(words.reasonTitle, reason)}<p>${escapeHtml(words.after)}</p>`;
+        button = words.button;
+    }
+    const html = `
+        <div style="font-family: Arial, sans-serif; color: ${C.textStrong}; max-width: 600px;">
+            <h2>${escapeHtml(words.heading)}</h2>
+            <p>${escapeHtml(shared.greeting(name))}</p>
+            ${body}
+            <a href="${url}" style="background-color: ${C.brand}; color: ${C.textOnPrimary}; padding: 10px 20px; text-decoration: none; border-radius: 5px; display: inline-block;">${escapeHtml(button)}</a>
+            <p>${escapeHtml(shared.signature)}</p>
+        </div>`;
+    return { subject: words.subject, html };
+};
+
 // The programme and the two numbers of a review-deadline reminder, as a list (no plural forms needed)
 const reminderCounts = (language, { programme, pending, needsInfo }) => {
     const words = reviewerTemplates[language].counts;
@@ -828,4 +945,4 @@ const buildCommitteeSummaryEmail = (lang, { name, decisions = [], waiting = 0 })
 // Every text table by language, for the translation check (frontend: npm run check:translations)
 const translatedTables = { templates, statusLabels, reasons, common, accountTemplates, gradeNames, reviewerTemplates, staffRoleLabels, adminTemplates, committeeTemplates };
 
-module.exports = { buildEmail, buildAccountEmail, buildReviewerEmail, buildReviewerSummaryEmail, buildAdminEmail, buildCommitteeEmail, buildCommitteeSummaryEmail, gradeLabel, normalizeLanguage, escapeHtml, statusLabels, templates, reasons, staffRoleLabels, translatedTables };
+module.exports = { buildEmail, buildAccountEmail, buildRosterEmail, rosterTemplates, buildReviewerEmail, buildReviewerSummaryEmail, buildAdminEmail, buildCommitteeEmail, buildCommitteeSummaryEmail, gradeLabel, normalizeLanguage, escapeHtml, statusLabels, templates, reasons, staffRoleLabels, translatedTables };

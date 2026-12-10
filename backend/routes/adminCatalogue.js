@@ -4,11 +4,11 @@ const multer = require('multer');
 const pool = require('../db');
 const verifyToken = require('../middleware/verifyToken');
 const requireRole = require('../middleware/requireRole');
-const { requireIdParam, positiveInt } = require('../utils/validate');
+const { requireIdParam, positiveInt, jsonField } = require('../utils/validate');
 const sendError = require('../utils/sendError');
 const inTransaction = require('../utils/transaction');
 const { programmeHasReviewerSql } = require('../utils/reviewers');
-const { REVIEW_DAYS_DEFAULT, REVIEW_MARGIN_DAYS, COMMITTEE_DAYS_DEFAULT, noActiveCoursesSql } = require('../utils/semesters');
+const { REVIEW_DAYS_DEFAULT, REVIEW_MARGIN_DAYS, COMMITTEE_DAYS_DEFAULT, noActiveCoursesSql, importSemester } = require('../utils/semesters');
 const { readNeptunFile, resolveProgramme, buildPreview, applyImport, programmeBlockers, removeProgramme, courseBlockers, courseUsageSql, isCourseInUseError } = require('../utils/neptun/catalogue');
 const { loadProgrammes, findLookalikes, checkNewProgramme, cleanNewProgramme } = require('../utils/programmeMatch');
 const { MAX_BYTES } = require('../utils/neptun/parse');
@@ -215,28 +215,8 @@ const receiveCsv = (req, res, next) => upload.single('file')(req, res, (err) => 
     return next();
 });
 
-// The semester to import into: setup or active (a closed one is read-only)
-const importSemester = async (db, value, { lock = false } = {}) => {
-    const id = positiveInt(value);
-    if (id === null) return { error: [400, 'INVALID_ID', 'Choose a semester', 'semester_id'] };
-    const semester = (await db.query(`SELECT id, name, status FROM semesters WHERE id = $1${lock ? ' FOR UPDATE' : ''}`, [id])).rows[0];
-    if (!semester) return { error: [404, 'SEMESTER_NOT_FOUND', 'Semester not found', 'semester_id'] };
-    if (semester.status === 'closed') return { error: [409, 'SEMESTER_CLOSED', 'A closed semester cannot be changed', 'semester_id'] };
-    return { semester };
-};
-
 const fileProblem = (file) => (file.fileError ? [400, file.fileError.code, file.fileError.message, 'file'] : null);
 
-// A JSON form field (multipart sends text): the object, null when missing, or false when it is not an object
-const jsonField = (text) => {
-    if (text === undefined || text === '') return null;
-    try {
-        const value = JSON.parse(text);
-        return value && typeof value === 'object' && !Array.isArray(value) ? value : false;
-    } catch {
-        return false;
-    }
-};
 // A refusal from the import, with what the screen needs to show it (look-alikes, open groups, ...)
 const sendRefusal = (res, result) => {
     const [status, code, message, field] = result.error;
@@ -363,7 +343,8 @@ router.get('/admin/catalogue', ...adminOnly, async (req, res) => {
             `SELECT p.id, p.code, p.name_en, p.name_hu, p.name_de, p.status,
                     -- fixes 1b: the other codes the import treats as this programme
                     COALESCE((SELECT array_agg(pa.alias_code ORDER BY pa.alias_code) FROM programme_aliases pa WHERE pa.programme_id = p.id), '{}') AS aliases,
-                    (SELECT count(*)::int FROM users u WHERE u.programme_id = p.id AND u.role = 'student') AS students,
+                    -- students on its roster for the chosen semester (user management Group 1)
+                    (SELECT count(*)::int FROM student_roster sr WHERE sr.programme_id = p.id AND sr.last_seen_semester_id = $1) AS students,
                     (SELECT count(*)::int FROM applications a WHERE a.programme_id = p.id) AS applications,
                     -- no active course in the chosen semester: the "No courses this semester" chip
                     ${noActiveCoursesSql('p.id', '$1')} AS no_courses

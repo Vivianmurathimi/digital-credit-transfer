@@ -3,8 +3,9 @@ import { useTranslation } from 'react-i18next';
 import http from '../http';
 import { programmeName } from '../programmeName';
 
-// The logged-in student's own details in the dashboard top bar (read-only:
-// students can't change their programme). Shows nothing for other roles for now.
+// The logged-in student's own details in the dashboard top bar (read-only: name and programmes come
+// from the student list, user management Group 1). Each programme says when it isn't open to new
+// applications this semester. Shows nothing for other roles for now.
 // Loaded fresh every time the dashboard opens; nothing is cached, so a new login
 // in the same tab never sees the previous person's details.
 const ProfileHeader = () => {
@@ -28,8 +29,17 @@ const ProfileHeader = () => {
             <p style={{ margin: 0, fontWeight: 'bold', color: 'var(--heading)' }}>{profile.name}</p>
             <p style={row}>{profile.email}</p>
             <p style={row}>{t('profile_neptun')}: <strong style={{ letterSpacing: '1px' }}>{profile.neptun_code}</strong></p>
-            {profile.programme && (
-                <p style={row}>{t('profile_programme')}: <strong>{programmeName(profile.programme, i18n)}</strong></p>
+            {(profile.programmes || []).length > 0 && (
+                <p style={row}>
+                    {t('profile_programmes')}:{' '}
+                    {profile.programmes.map((p, i) => (
+                        <React.Fragment key={p.code}>
+                            {i > 0 && ', '}
+                            <strong>{programmeName(p, i18n)}</strong>
+                            {!p.canApply && <span> ({t('profile_programme_not_open')})</span>}
+                        </React.Fragment>
+                    ))}
+                </p>
             )}
         </section>
     );

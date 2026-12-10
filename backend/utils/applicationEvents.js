@@ -55,6 +55,8 @@ const COMMITTEE_FLOW = "a.committee_state IN ('awaiting', 'kept', 'changed')";
 const STUDENT_VISIBLE_EVENT = `NOT (e.kind = 'decided' AND ${COMMITTEE_FLOW})`;
 const STUDENT_APPLICATION_QUERY = `
     SELECT a.id, a.status, a.target_courses, a.target_course_code, a.fulfilled_courses_json,
+           -- the programme it was for (user management Group 1: a student may have several)
+           a.programme_id, p.code AS programme_code, p.name_hu AS programme_name_hu, p.name_en AS programme_name_en, p.name_de AS programme_name_de,
            CASE WHEN ${COMMITTEE_FLOW} THEN NULL ELSE a.reviewer_note END AS reviewer_note,
            a.info_deadline, a.created_at AT TIME ZONE 'UTC' AS submitted_at,
            CASE WHEN a.status = 'approved' THEN a.final_grade END AS final_grade,
@@ -66,6 +68,7 @@ const STUDENT_APPLICATION_QUERY = `
            -- The chosen PTE course was hidden or removed later (admin round Group 4): "no longer offered"
            NOT EXISTS (SELECT 1 FROM courses oc WHERE oc.id = a.target_course_id AND oc.status = 'active') AS course_no_longer_offered
     FROM applications a
+    JOIN programmes p ON p.id = a.programme_id
     LEFT JOIN semester_bounds sb ON sb.id = a.semester_id
     LEFT JOIN LATERAL (
         SELECT count(*)::int AS resubmit_count, max(e.created_at) AS last_resubmitted_at

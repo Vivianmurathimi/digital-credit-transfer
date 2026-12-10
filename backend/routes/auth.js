@@ -11,21 +11,24 @@ const { checkEmailLink } = require('../utils/emailLink');
 const sendError = require('../utils/sendError');
 const { FRONTEND_URL } = require('../config/urls');
 const { LIMITS, takeSlot, normalizeEmail, clientIp } = require('../utils/rateLimit');
+const { NEPTUN_PATTERN, normalizeNeptun, normalizePersonName, checkPerson } = require('../utils/roster');
 const { isAllowedStudentEmail } = require('../utils/domains');
 const { periodFor } = require('../utils/applicationPeriod');
 
 // --- REGISTER ROUTE ---
 
-// Neptun code: 6 letters or digits, stored in upper case (same rule as the database check)
-const NEPTUN_PATTERN = /^[A-Z0-9]{6}$/;
-const normalizeNeptun = (value) => (typeof value === 'string' ? value.trim().toUpperCase() : '');
-
 // Registration only ever creates students (admin round Group 2); reviewers and admins get in only
 // by invitation (routes/staffInvites.js). The address's domain must EXACTLY match one on the
 // admin's allowed list (admin round Group 3, utils/domains.js); no domain is written in the code.
+//
+// User management Group 1: a student registers with their Neptun code, email and password only.
+// The Neptun code AND the email must be on the same row(s) of the student roster (imported from
+// Neptun, added by the admin, or an approved request for access); name and programme(s) come from
+// there and cannot be typed. One account per Neptun code (a database rule). When they don't match,
+// the answer never says which one was wrong (ROSTER_NO_MATCH), and the page offers Request access.
 
 router.post('/register', async (req, res) => {
-    const { name, email, password, language, neptun_code, programme_code } = req.body;
+    const { email, password, language, neptun_code } = req.body || {};
 
     // At most RATE_LIMIT_REGISTER_PER_IP attempts per hour from one IP (failed attempts count too).
     // A 429 is about the IP only, so it reveals nothing about any account.
@@ -37,13 +40,13 @@ router.post('/register', async (req, res) => {
         console.error('Register rate limit error:', err.message);
         return sendError(res, 500, 'SERVER_ERROR', 'Server error during registration');
     }
-    
-    if (![name, email, password].every((value) => typeof value === 'string' && value)) {
+
+    if (![neptun_code, email, password].every((value) => typeof value === 'string' && value.trim())) {
         return sendError(res, 400, 'MISSING_FIELDS', 'All fields required');
     }
 
     try {
-        const lowerEmail = email.trim().toLowerCase();
+        const lowerEmail = normalizeEmail(email);
         if (!(await isAllowedStudentEmail(pool, lowerEmail))) {
             return sendError(res, 400, 'EMAIL_DOMAIN_NOT_ALLOWED', 'Students can only register with an email address from an allowed domain', { field: 'email' });
         }
@@ -54,54 +57,43 @@ router.post('/register', async (req, res) => {
         if (!period.canRegister) {
             return sendError(res, 403, 'APPLICATIONS_CLOSED', 'Applications are closed, so registering is not possible right now');
         }
-        const assignedRole = 'student';
-
-        // Students also give their Neptun code and study programme. A "role" sent in the request is
-        // never read: registration always creates a student.
-        let neptunCode = null;
-        let programmeId = null;
-        {
-            neptunCode = normalizeNeptun(neptun_code);
-            if (!NEPTUN_PATTERN.test(neptunCode)) {
-                return sendError(res, 400, 'INVALID_NEPTUN', 'Neptun code must be 6 letters or digits');
-            }
-            const programme = typeof programme_code === 'string'
-                // Hidden programmes are not offered at registration (admin round Group 4)
-                ? await pool.query("SELECT id FROM programmes WHERE code = $1 AND status = 'active'", [programme_code])
-                : { rows: [] };
-            if (programme.rows.length === 0) {
-                return sendError(res, 400, 'INVALID_PROGRAMME', 'Unknown study programme');
-            }
-            programmeId = programme.rows[0].id;
+        const neptunCode = normalizeNeptun(neptun_code);
+        if (!NEPTUN_PATTERN.test(neptunCode)) {
+            return sendError(res, 400, 'INVALID_NEPTUN', 'Neptun code must be 6 letters or digits', { field: 'neptun_code' });
         }
 
-        const userExists = await pool.query('SELECT 1 FROM users WHERE email = $1', [lowerEmail]);
-        if (userExists.rows.length > 0) return sendError(res, 400, 'EMAIL_TAKEN', 'Email already registered');
-
-        if (neptunCode) {
-            const neptunExists = await pool.query('SELECT 1 FROM users WHERE neptun_code = $1', [neptunCode]);
-            if (neptunExists.rows.length > 0) return sendError(res, 400, 'NEPTUN_TAKEN', 'Neptun code already registered');
+        // The roster: the Neptun code and the email on the same row(s). Name and programmes come from it.
+        const roster = (await pool.query(
+            `SELECT r.name, p.code, p.name_hu, p.name_en, p.name_de FROM student_roster r JOIN programmes p ON p.id = r.programme_id
+             WHERE r.neptun_code = $1 AND r.email = $2 ORDER BY r.updated_at DESC, p.code`,
+            [neptunCode, lowerEmail]
+        )).rows;
+        if (roster.length === 0) {
+            return sendError(res, 400, 'ROSTER_NO_MATCH', "We couldn't find you in the student list");
+        }
+        // Already registered (whoever knows both the code and the address): log in or reset the password
+        const existing = await pool.query('SELECT 1 FROM users WHERE neptun_code = $1 OR email = $2', [neptunCode, lowerEmail]);
+        if (existing.rows.length > 0) {
+            return sendError(res, 409, 'ALREADY_REGISTERED', 'There is already an account for you: log in, or reset your password');
         }
 
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(password, salt);
         const verificationToken = crypto.randomBytes(32).toString('hex');
 
-        // is_verified starts as false (database default) until the email link is clicked
+        // is_verified starts as false (database default) until the email link is clicked. A "role",
+        // name or programme in the request is never read; users.programme_id is no longer written.
         try {
             await pool.query(
-                `INSERT INTO users (name, email, password, role, verification_token, preferred_language, neptun_code, programme_id)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-                [name, lowerEmail, hashedPassword, assignedRole, verificationToken, normalizeLanguage(language), neptunCode, programmeId]
+                `INSERT INTO users (name, email, password, role, verification_token, preferred_language, neptun_code)
+                 VALUES ($1, $2, $3, 'student', $4, $5, $6)`,
+                [roster[0].name, lowerEmail, hashedPassword, verificationToken, normalizeLanguage(language), neptunCode]
             );
         } catch (err) {
             // Two registrations at the same moment can both pass the checks above;
             // the database then refuses the second one (unique_violation)
-            if (err.code === '23505' && err.constraint === 'users_neptun_code_key') {
-                return sendError(res, 400, 'NEPTUN_TAKEN', 'Neptun code already registered');
-            }
-            if (err.code === '23505' && err.constraint === 'users_email_key') {
-                return sendError(res, 400, 'EMAIL_TAKEN', 'Email already registered');
+            if (err.code === '23505' && ['users_neptun_code_key', 'users_email_key'].includes(err.constraint)) {
+                return sendError(res, 409, 'ALREADY_REGISTERED', 'There is already an account for you: log in, or reset your password');
             }
             throw err;
         }
@@ -111,11 +103,83 @@ router.post('/register', async (req, res) => {
         const { subject, html } = buildAccountEmail('verifyAccount', language, { url: verifyUrl });
         await sendEmail({ email: lowerEmail, subject, html });
 
-        res.json({ success: true, message: "Registration successful! Please check your email to verify your account." });
+        // The page shows who registered and for which programmes (from the roster; not editable)
+        res.json({
+            success: true, message: 'Registration successful! Please check your email to verify your account.',
+            name: roster[0].name,
+            programmes: roster.map(({ code, name_hu, name_en, name_de }) => ({ code, name_hu, name_en, name_de })),
+        });
 
     } catch (err) {
         console.error(err.message);
         sendError(res, 500, 'SERVER_ERROR', 'Server error during registration');
+    }
+});
+
+// --- REQUEST ACCESS ROUTE ---
+// Someone not on the roster asks to be added (logged out; user management Group 1). The admin
+// approves (the roster row for the current semester; an email says they can register) or rejects
+// with a reason (emailed). One open request per email and per Neptun code at a time (a database
+// rule): a new one is possible once the previous one is decided.
+
+const MAX_REQUEST_MESSAGE = 1000;
+
+router.post('/access-requests', async (req, res) => {
+    // At most RATE_LIMIT_ACCESS_REQUEST_PER_IP requests per hour from one IP (refused ones count too)
+    try {
+        if (!(await takeSlot('access_request_ip', clientIp(req), LIMITS.accessRequestPerIp))) {
+            return sendError(res, 429, 'TOO_MANY_REQUESTS', 'Too many attempts, please try again later');
+        }
+    } catch (err) {
+        console.error('Access request rate limit error:', err.message);
+        return sendError(res, 500, 'SERVER_ERROR', 'Could not send the request');
+    }
+
+    const body = req.body || {};
+    const entry = {
+        neptun_code: normalizeNeptun(body.neptun_code),
+        name: normalizePersonName(body.name),
+        email: typeof body.email === 'string' ? normalizeEmail(body.email) : '',
+    };
+    const problem = checkPerson(entry);
+    if (problem) return sendError(res, 400, problem[0], `Check the field ${problem[1]}`, { field: problem[1] });
+    if (body.message !== undefined && body.message !== null && typeof body.message !== 'string') {
+        return sendError(res, 400, 'INVALID_MESSAGE', 'The message must be text', { field: 'message' });
+    }
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (message.length > MAX_REQUEST_MESSAGE) {
+        return sendError(res, 400, 'MESSAGE_TOO_LONG', `The message can be at most ${MAX_REQUEST_MESSAGE} characters`, { field: 'message' });
+    }
+
+    try {
+        if (!(await isAllowedStudentEmail(pool, entry.email))) {
+            return sendError(res, 400, 'EMAIL_DOMAIN_NOT_ALLOWED', 'Students can only use an email address from an allowed domain', { field: 'email' });
+        }
+        // An active programme from the public list (hidden ones take no new students)
+        const programme = typeof body.programme_code === 'string'
+            ? (await pool.query("SELECT id FROM programmes WHERE code = $1 AND status = 'active'", [body.programme_code])).rows[0]
+            : null;
+        if (!programme) return sendError(res, 400, 'INVALID_PROGRAMME', 'Choose a study programme', { field: 'programme_code' });
+
+        try {
+            await pool.query(
+                `INSERT INTO access_requests (neptun_code, name, email, programme_id, message, language)
+                 VALUES ($1, $2, $3, $4, $5, $6)`,
+                [entry.neptun_code, entry.name, entry.email, programme.id, message || null, normalizeLanguage(body.language)]
+            );
+        } catch (err) {
+            // One open request per email and per Neptun code (migration 032)
+            if (err.code === '23505' && ['access_requests_open_email_key', 'access_requests_open_neptun_key'].includes(err.constraint)) {
+                return sendError(res, 409, 'REQUEST_ALREADY_OPEN', 'A request with this email address or Neptun code is already waiting for the administrator', {
+                    field: err.constraint === 'access_requests_open_email_key' ? 'email' : 'neptun_code',
+                });
+            }
+            throw err;
+        }
+        return res.status(201).json({ success: true });
+    } catch (err) {
+        console.error('Access request error:', err.message);
+        return sendError(res, 500, 'SERVER_ERROR', 'Could not send the request');
     }
 });
 
