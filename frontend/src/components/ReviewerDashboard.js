@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import http from '../http';
-import { getErrorMessage, unpackBlobError } from '../errorMessage';
+import { getErrorMessage } from '../errorMessage';
 import downloadPdf from '../downloadPdf';
 import { ASSIGNMENT_FILTERS, assignedToSomeoneElse, countsFor, rowsFor } from '../reviewerList';
 import ReviewerHeader from './reviewer/ReviewerHeader';
@@ -109,7 +109,7 @@ const ReviewerDashboard = () => {
                 const save = async () => {
                     setBookState('working');
                     try { await downloadPdf(`reviewer/book.pdf?semester=${bookSemester}`, 'book.pdf'); setBookState(''); }
-                    catch (err) { setBookState(getErrorMessage(await unpackBlobError(err), t, 'pdf_download_failed')); }
+                    catch (err) { setBookState(getErrorMessage(err, t, 'pdf_download_failed')); }
                 };
                 return (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '12px' }}>

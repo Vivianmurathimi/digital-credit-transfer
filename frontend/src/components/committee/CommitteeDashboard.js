@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import http from '../../http';
-import { getErrorMessage, unpackBlobError } from '../../errorMessage';
+import { getErrorMessage } from '../../errorMessage';
 import { programmeName } from '../../programmeName';
 import { formatDateTime } from '../../dates';
 import { matchesSearch } from '../../reviewerList';
@@ -63,7 +63,7 @@ const CommitteeDashboard = () => {
     const saveBook = async () => {
         setBookState('working');
         try { await downloadPdf(`committee/book.pdf?semester=${semester}`, 'book.pdf'); setBookState(''); }
-        catch (err) { setBookState(getErrorMessage(await unpackBlobError(err), t, 'pdf_download_failed')); }
+        catch (err) { setBookState(getErrorMessage(err, t, 'pdf_download_failed')); }
     };
 
     return (

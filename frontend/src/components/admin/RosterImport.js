@@ -58,7 +58,7 @@ const RosterImport = ({ semesters, onImported = () => {} }) => {
     // A file that can't be read, or a refusal: the field error carries numbers (e.g. the size limit)
     const showError = (err, fallback) => {
         const code = getErrorCode(err);
-        const data = err?.data || err?.response?.data;
+        const data = err?.data;
         if (code === 'MISSING_COLUMNS' && Array.isArray(data?.columns)) {
             setError(t('roster_missing_columns', { columns: data.columns.map((c) => t(`roster_column_${c}`)).join(', ') }));
             return;

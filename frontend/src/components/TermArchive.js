@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import api from '../api';
+import http from '../http';
 import { useTranslation } from 'react-i18next';
-import { getErrorMessage, unpackBlobError } from '../errorMessage';
+import { getErrorMessage } from '../errorMessage';
 
 const formatSize = (bytes) => (bytes >= 1024 * 1024
     ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
@@ -21,8 +21,8 @@ const TermArchive = () => {
 
     const fetchArchives = useCallback(async () => {
         try {
-            const res = await api.get('/api/archive');
-            if (res.data.success) setArchives(res.data.archives);
+            const data = await http.get('archive').json();
+            if (data.success) setArchives(data.archives);
         } catch (err) {
             console.error('Error fetching term books', err);
             setMessage({ type: 'error', text: getErrorMessage(err, t, 'archive_error_list') });
@@ -41,9 +41,10 @@ const TermArchive = () => {
         setIsGenerating(true);
         setMessage(null);
         try {
-            const res = await api.post('/api/archive/generate', { from, to });
-            if (res.data.success) {
-                const { applications, pages } = res.data.archive;
+            // Building the book can take a while: wait up to 5 minutes
+            const data = await http.post('archive/generate', { json: { from, to }, timeout: 300000 }).json();
+            if (data.success) {
+                const { applications, pages } = data.archive;
                 setMessage({ type: 'success', text: t('archive_generated', { count: applications, pages }) });
                 fetchArchives();
             }
@@ -58,8 +59,8 @@ const TermArchive = () => {
     // The download route needs the login token, so fetch the file and save it from the browser
     const handleDownload = async (name) => {
         try {
-            const res = await api.get(`/api/archive/${encodeURIComponent(name)}/download`, { responseType: 'blob' });
-            const url = window.URL.createObjectURL(res.data);
+            const blob = await http.get(`archive/${encodeURIComponent(name)}/download`, { timeout: 120000 }).blob();
+            const url = window.URL.createObjectURL(blob);
             const link = document.createElement('a');
             link.href = url;
             link.download = name;
@@ -69,7 +70,7 @@ const TermArchive = () => {
             window.URL.revokeObjectURL(url);
         } catch (err) {
             console.error('Error downloading term book', err);
-            setMessage({ type: 'error', text: getErrorMessage(await unpackBlobError(err), t, 'archive_error_download') });
+            setMessage({ type: 'error', text: getErrorMessage(err, t, 'archive_error_download') });
         }
     };
 

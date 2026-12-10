@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import api from '../../api';
-import { getErrorMessage, unpackBlobError } from '../../errorMessage';
+import http from '../../http';
+import { getErrorMessage } from '../../errorMessage';
 import downloadPdf from '../../downloadPdf';
 import { formatDateTime } from '../../dates';
 import DecisionModal from '../reviewer/DecisionModal';
@@ -47,18 +47,19 @@ const ApplicationsSection = ({ onChange = () => {} }) => {
     const savePdf = async (app) => {
         setPdfError('');
         try { await downloadPdf(`admin/applications/${app.id}/pdf`, `application_${app.id}.pdf`); }
-        catch (err) { setPdfError(getErrorMessage(await unpackBlobError(err), t, 'pdf_download_failed')); }
+        catch (err) { setPdfError(getErrorMessage(err, t, 'pdf_download_failed')); }
     };
 
     const fetchApplications = useCallback(async () => {
         try {
-            const res = await api.get('/api/applications', { params: semesterId ? { semester_id: semesterId } : {} });
-            if (res.data.success) setApplications(res.data.applications);
+            const searchParams = semesterId ? { semester_id: semesterId } : {};
+            const data = await http.get('applications', { searchParams }).json();
+            if (data.success) setApplications(data.applications);
         } catch (err) { console.error('Error fetching apps', err); }
     }, [semesterId]);
     useEffect(() => { fetchApplications(); }, [fetchApplications]);
     useEffect(() => {
-        api.get('/api/admin/summary').then((res) => setSemesters(res.data.summary?.semesters || [])).catch(() => setSemesters([]));
+        http.get('admin/summary').json().then((data) => setSemesters(data.summary?.semesters || [])).catch(() => setSemesters([]));
     }, []);
 
     // The committee filter: awaiting / kept / changed, or none (never went to the committee: open,
@@ -78,8 +79,8 @@ const ApplicationsSection = ({ onChange = () => {} }) => {
     // Kept for the future admin overrides (their buttons are disabled, see below)
     const handleUpdateStatus = async (appId, newStatus) => {
         try {
-            const res = await api.put(`/api/applications/${appId}/status`, { status: newStatus });
-            if (res.data.success) {
+            const data = await http.put(`applications/${appId}/status`, { json: { status: newStatus } }).json();
+            if (data.success) {
                 alert(t('superadmin_update_success', { status: t(`status_${newStatus}`) }));
                 fetchApplications();
             }

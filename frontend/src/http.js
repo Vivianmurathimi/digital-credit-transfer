@@ -28,7 +28,7 @@ const readErrorCode = async (response) => {
 const http = ky.create({
     prefix: API_PREFIX,
     timeout: 30000, // 30 s per request; long jobs can pass their own timeout
-    retry: 0,       // same as the old axios client: never repeat a request on its own
+    retry: 0,       // never repeat a request on its own (a repeated POST could save twice)
 
     hooks: {
         // Every request carries the current token (read fresh, so a renewed token is used at once)
