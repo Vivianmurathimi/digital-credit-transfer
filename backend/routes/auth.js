@@ -13,9 +13,14 @@ const { sendValidationErrors } = sendError;
 const { checkPassword } = require('../utils/passwordRules');
 const { FRONTEND_URL } = require('../config/urls');
 const { LIMITS, takeSlot, normalizeEmail, clientIp } = require('../utils/rateLimit');
+const { loginLockFor, recordLoginFailure, clearLoginFailures } = require('../utils/loginLock');
 const { NEPTUN_PATTERN, normalizeNeptun, normalizePersonName, checkPerson } = require('../utils/roster');
 const { isAllowedStudentEmail } = require('../utils/domains');
 const { periodFor } = require('../utils/applicationPeriod');
+
+// A real bcrypt hash at the same cost as every account (10), made once at startup. Login compares
+// against it when there is no usable account, so "no such email" takes as long as a wrong password.
+const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10);
 
 // --- REGISTER ROUTE ---
 
@@ -223,29 +228,42 @@ router.get('/verify/:token', async (req, res) => {
 });
 
 // --- LOGIN ROUTE ---
+// The order matters (utils/loginLock.js):
+// 1. A locked email or IP is refused before anything is looked up, even with the right password.
+// 2. No account, a deleted one and a wrong password all get the same 401 and the same bcrypt
+//    work (a dummy hash when there is no account), so the answer and its timing say nothing
+//    about which emails have accounts. Each one counts as a failure.
+// 3. Only after the right password: the failures are cleared, then "verify your email" and
+//    "deactivated", which are safe to tell to someone who knows the password.
 router.post('/login', async (req, res) => {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
-    // 🆕 Quick validation for login
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
         return sendError(res, 400, 'MISSING_FIELDS', 'All fields required');
     }
+    const lowerEmail = normalizeEmail(email);
+    const ip = clientIp(req);
 
     try {
-        const result = await pool.query('SELECT * FROM users WHERE email=$1', [email.toLowerCase()]);
-        if (result.rows.length === 0) return sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid credentials');
+        const lock = await loginLockFor(lowerEmail, ip);
+        if (lock) {
+            return sendError(res, 429, 'LOGIN_LOCKED', 'Too many failed attempts. Try again later, or reset your password.', { params: { minutes: lock.minutes } });
+        }
 
-        const user = result.rows[0];
+        const user = (await pool.query('SELECT * FROM users WHERE email = $1', [lowerEmail])).rows[0];
         // A deleted account (fixes 1a) never logs in, whatever is typed
-        if (user.deleted_at) return sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid credentials');
+        const usable = user && !user.deleted_at;
+        const match = await bcrypt.compare(password, usable ? user.password : DUMMY_HASH);
+        if (!usable || !match) {
+            await recordLoginFailure(lowerEmail, ip);
+            return sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid credentials');
+        }
+        await clearLoginFailures(lowerEmail);
 
-        // 🆕 YOUR ADDITION: Block unverified users right here!
+        // Checked after the password (see above)
         if (!user.is_verified) {
             return sendError(res, 403, 'EMAIL_NOT_VERIFIED', 'Please verify your email first. Check your inbox!');
         }
-
-        const match = await bcrypt.compare(password, user.password);
-        if (!match) return sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid credentials');
 
         // A removed reviewer or deactivated admin keeps the account (their name stays on their
         // decisions) but can't log in. Checked after the password, so it tells nothing to someone
@@ -357,6 +375,8 @@ router.post('/reset-password/:token', async (req, res) => {
             'UPDATE users SET password = $1, reset_password_token = NULL, reset_password_expires = NULL WHERE id = $2',
             [hashedPassword, user.id]
         );
+        // 4. "Forgot password" is the way out of a login lock: the email may log in at once
+        await clearLoginFailures(normalizeEmail(user.email));
 
         res.json({ success: true, message: "Password has been successfully reset! You may now log in." });
 

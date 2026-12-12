@@ -823,6 +823,8 @@
     "PASSWORD_TOO_SHORT": "Das Passwort muss mindestens {{min}} Zeichen lang sein.",
     "PASSWORD_TOO_LONG": "Das Passwort ist zu lang (höchstens {{max}} Zeichen).",
     "PASSWORD_TOO_COMMON": "Dieses Passwort ist zu leicht zu erraten. Bitte wählen Sie ein anderes.",
+    "LOGIN_LOCKED_one": "Zu viele fehlgeschlagene Versuche. Versuchen Sie es in {{count}} Minute erneut oder setzen Sie Ihr Passwort zurück.",
+    "LOGIN_LOCKED_other": "Zu viele fehlgeschlagene Versuche. Versuchen Sie es in {{count}} Minuten erneut oder setzen Sie Ihr Passwort zurück.",
     "INVITE_INVALID": "Dieser Einladungslink ist nicht gültig. Er wurde möglicherweise bereits verwendet oder durch einen neueren ersetzt.",
     "INVITE_EXPIRED": "Diese Einladung ist abgelaufen. Bitte fordern Sie beim Administrator eine neue an.",
     "PROGRAMME_HAS_REVIEWER": "Dieser Studiengang hat bereits einen Gutachter. Bitte wenden Sie sich an den Administrator.",

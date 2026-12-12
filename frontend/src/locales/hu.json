@@ -823,6 +823,8 @@
     "PASSWORD_TOO_SHORT": "A jelszónak legalább {{min}} karakter hosszúnak kell lennie.",
     "PASSWORD_TOO_LONG": "A jelszó túl hosszú (legfeljebb {{max}} karakter).",
     "PASSWORD_TOO_COMMON": "Ezt a jelszót túl könnyű kitalálni. Kérjük, válasszon másikat.",
+    "LOGIN_LOCKED_one": "Túl sok sikertelen próbálkozás. Próbálja újra {{count}} perc múlva, vagy állítson be új jelszót.",
+    "LOGIN_LOCKED_other": "Túl sok sikertelen próbálkozás. Próbálja újra {{count}} perc múlva, vagy állítson be új jelszót.",
     "INVITE_INVALID": "Ez a meghívó link nem érvényes. Lehet, hogy már felhasználták, vagy egy újabb váltotta fel.",
     "INVITE_EXPIRED": "Ez a meghívó lejárt. Kérjen újat az adminisztrátortól.",
     "PROGRAMME_HAS_REVIEWER": "Ennek a szaknak már van bírálója. Kérjük, forduljon az adminisztrátorhoz.",
