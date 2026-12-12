@@ -11,7 +11,10 @@
  * everything back. Section 4f (reviewer access) adds temporary applications, invites and reviewer
  * accounts, deactivates the test reviewer for a moment, and puts everything back; its few invite
  * emails go only to @security-check.invalid addresses (caught by Mailtrap). Section 4h (decisions)
- * uses a temporary student with such an address, so its decision emails reach nobody real. Otherwise
+ * uses a temporary student with such an address, so its decision emails reach nobody real. Section 6b
+ * (password rule and login lock) uses two temporary students with such addresses (one reset email
+ * goes to one of them) and removes them; its login failures and locks are deleted at the end and,
+ * from an earlier run, at the start. Otherwise
  * the check changes no data and sends no emails. The only exception: the rate-limit
  * checks add rows to rate_limit_hits, and the script deletes exactly those rows at the end
  * (otherwise this computer would stay rate-limited for an hour). Test tokens are signed locally with
@@ -34,9 +37,12 @@ const minioClient = require('../minio');
 const { EVIDENCE_BUCKET, ARCHIVE_BUCKET } = require('../config/buckets');
 const { getFileOwner } = require('../utils/fileOwner');
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const ExcelJS = require('exceljs');
 const { getApplicationTermData } = require('../utils/getTermData');
 const { LIMITS, hashKey, normalizeEmail } = require('../utils/rateLimit');
+const { LOGIN_BUCKETS } = require('../utils/loginLock');
+const { MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH } = require('../utils/passwordRules');
 
 const BASE = (process.env.SECURITY_CHECK_URL || `http://localhost:${process.env.PORT || 5050}`).replace(/\/+$/, '');
 const API = `${BASE}/api`;
@@ -68,15 +74,26 @@ const resetOwnIpRows = () => pool.query(
     [runStartedAt, LOCAL_IP_HASHES]
 );
 
-// Deletes only rows from this run: this computer's IP and the test addresses, since the start
+// Deletes only rows from this run: this computer's IP and the test addresses, since the start,
+// and the login failures and locks this run caused (also for real accounts, e.g. student A's
+// wrong-password check), so the next run, or a real login, is never locked by this one
+const LOGIN_BUCKET_NAMES = Object.values(LOGIN_BUCKETS);
 const cleanupRateLimitRows = async () => {
     if (!runStartedAt) return 0;
     const { rowCount } = await pool.query(
-        'DELETE FROM rate_limit_hits WHERE hit_at >= $1 AND key_hash = ANY($2)',
-        [runStartedAt, [...LOCAL_IP_HASHES, ...testEmailHashes]]
+        'DELETE FROM rate_limit_hits WHERE hit_at >= $1 AND (key_hash = ANY($2) OR bucket = ANY($3))',
+        [runStartedAt, [...LOCAL_IP_HASHES, ...testEmailHashes], LOGIN_BUCKET_NAMES]
     );
     return rowCount;
 };
+
+// At the start: login failures and locks left by an earlier run that stopped half-way (or ran
+// less than LOGIN_LOCK_MINUTES ago) for the test addresses, the accounts the check logs in with
+// a wrong password and this computer's IP. Otherwise UNKNOWN_EMAIL would start locked.
+const clearOldLoginRows = (emails) => pool.query(
+    'DELETE FROM rate_limit_hits WHERE bucket = ANY($1) AND key_hash = ANY($2)',
+    [LOGIN_BUCKET_NAMES, [...LOCAL_IP_HASHES, ...emails.map((e) => hashKey(normalizeEmail(e)))]]
+);
 
 // ---------- drafts of students A and B (put back at the end) ----------
 
@@ -500,6 +517,7 @@ const run = async () => {
     runStartedAt = (await pool.query('SELECT now() AS t')).rows[0].t;
     await ensureTestDomain();
     const d = await loadTestData();
+    await clearOldLoginRows([UNKNOWN_EMAIL, d.studentA.email]);
     await ensureOnRoster(d.studentA);
     await ensureOnRoster(d.studentB);
     const A = tokenFor(d.studentA);
@@ -1166,7 +1184,7 @@ const run = async () => {
             return rows[0].id;
         };
 
-        await expect('Register with an address from an unlisted domain', call('POST', 'register', { json: { neptun_code: 'ZZZ999', email: `nobody.${Date.now()}@unlisted.invalid`, password: 'Whatever123' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
+        await expect('Register with an address from an unlisted domain', call('POST', 'register', { json: { neptun_code: 'ZZZ999', email: `nobody.${Date.now()}@unlisted.invalid`, password: 'Whatever-Password-123' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
 
         if (programmeOfA === programmeOfB) {
             skip('Reviewer sees only their own programme (applications, status, files)', 'students A and B are in the same programme');
@@ -1280,9 +1298,9 @@ const run = async () => {
 
         await expect('Before acceptance the old reviewer keeps full access', call('GET', 'applications', { token: R }), 200);
         await expect('The invite link opens', call('GET', `invites/${token1}`), 200);
-        await expect('Accept: password shorter than 8 characters', call('POST', `invites/${token1}/accept`, { json: { name: 'Invited Reviewer', password: 'short' } }), 400, 'PASSWORD_TOO_SHORT');
-        await expect('Accept: no name for a new account', call('POST', `invites/${token1}/accept`, { json: { password: 'LongEnough1' } }), 400, 'MISSING_FIELDS');
-        await expect('Accept the invite', call('POST', `invites/${token1}/accept`, { json: { name: 'Invited Reviewer', password: 'LongEnough1' } }), 200);
+        await expect('Accept: password shorter than 15 characters', call('POST', `invites/${token1}/accept`, { json: { name: 'Invited Reviewer', password: 'fourteen chars' } }), 400, 'PASSWORD_TOO_SHORT');
+        await expect('Accept: no name for a new account', call('POST', `invites/${token1}/accept`, { json: { password: 'Long-Enough-Pass-1' } }), 400, 'MISSING_FIELDS');
+        await expect('Accept the invite', call('POST', `invites/${token1}/accept`, { json: { name: 'Invited Reviewer', password: 'Long-Enough-Pass-1' } }), 200);
         const newReviewer = (await pool.query(
             `SELECT u.id, u.role, u.programme_id AS own_programme, u.is_verified, u.deactivated_at,
                     (SELECT sp.programme_id FROM staff_programmes sp WHERE sp.user_id = u.id AND sp.role = 'main' AND sp.ended_at IS NULL) AS main_of
@@ -1299,7 +1317,7 @@ const run = async () => {
             'The open (needs_info) application moved to the new reviewer, reply deadline unchanged', `#${openRow.assigned_reviewer_id}`);
         report(decidedRow.assigned_reviewer_id === d.reviewer.id && decidedRow.decided_by === d.reviewer.id,
             'The decided application keeps the original reviewer', `#${decidedRow.assigned_reviewer_id}`);
-        await expect('A used invite link is refused', call('POST', `invites/${token1}/accept`, { json: { name: 'Again', password: 'LongEnough1' } }), 410, 'INVITE_INVALID');
+        await expect('A used invite link is refused', call('POST', `invites/${token1}/accept`, { json: { name: 'Again', password: 'Long-Enough-Pass-1' } }), 410, 'INVITE_INVALID');
         await expect('An unknown invite link is refused', call('GET', `invites/${'0'.repeat(64)}`), 410, 'INVITE_INVALID');
         const NR = tokenFor(newReviewer);
         await expect('The new reviewer reads their list', call('GET', 'applications', { token: NR }), 200);
@@ -1309,7 +1327,7 @@ const run = async () => {
         const token2 = tokenOf(second.body?.link);
         await pool.query("UPDATE staff_invites SET expires_at = now() - interval '1 minute' WHERE id = $1", [second.body?.invite?.id]);
         await expect('An expired invite link', call('GET', `invites/${token2}`), 410, 'INVITE_EXPIRED');
-        await expect('Accepting an expired invite', call('POST', `invites/${token2}/accept`, { json: { name: 'Late', password: 'LongEnough1' } }), 410, 'INVITE_EXPIRED');
+        await expect('Accepting an expired invite', call('POST', `invites/${token2}/accept`, { json: { name: 'Late', password: 'Long-Enough-Pass-1' } }), 410, 'INVITE_EXPIRED');
         const resent = await call('POST', `users/invites/${second.body?.invite?.id}/resend`, { token: S });
         const token3 = tokenOf(resent.body?.link);
         report(resent.status === 200 && token3 && token3 !== token2, 'Resend gives a new link', `${resent.status}`);
@@ -1323,7 +1341,7 @@ const run = async () => {
         await expect('Remove-reviewer on a student', call('PUT', `users/${d.studentA.id}/remove-reviewer`, { token: S }), 400, 'NOT_A_REVIEWER');
         await expect('Remove the new reviewer', call('PUT', `users/${newReviewer.id}/remove-reviewer`, { token: S }), 200);
         await expect('The removed reviewer is refused on the next request', call('GET', 'applications', { token: NR }), 401, 'REVIEWER_REMOVED');
-        await expect('The removed reviewer cannot log in', call('POST', 'login', { json: { email: newEmail, password: 'LongEnough1' } }), 403, 'REVIEWER_REMOVED');
+        await expect('The removed reviewer cannot log in', call('POST', 'login', { json: { email: newEmail, password: 'Long-Enough-Pass-1' } }), 403, 'REVIEWER_REMOVED');
         const unassigned = (await pool.query('SELECT assigned_reviewer_id FROM applications WHERE id = $1', [openApp])).rows[0].assigned_reviewer_id;
         report(unassigned === null, 'Their open application has no reviewer now', `${unassigned}`);
         const again = await call('PUT', `users/${newReviewer.id}/remove-reviewer`, { token: S });
@@ -1334,7 +1352,7 @@ const run = async () => {
         report(reinvite.status === 201, "Re-invite a removed reviewer's email (programme has no active reviewer now)", `${reinvite.status} ${reinvite.code || ''}`);
         const shown = await call('GET', `invites/${token4}`);
         report(shown.status === 200 && shown.body.invite.existingName === 'Invited Reviewer', 'The accept page gets the existing name (read-only)', `${shown.body?.invite?.existingName}`);
-        const reaccepted = await call('POST', `invites/${token4}/accept`, { json: { name: 'A Different Name', password: 'AnotherPass2' } });
+        const reaccepted = await call('POST', `invites/${token4}/accept`, { json: { name: 'A Different Name', password: 'Another-Pass-Word-2' } });
         const back = (await pool.query('SELECT id, name, deactivated_at FROM users WHERE email = $1', [newEmail])).rows;
         report(reaccepted.status === 200 && reaccepted.body.reactivated === true && back.length === 1 && back[0].id === newReviewer.id
             && back[0].name === 'Invited Reviewer' && !back[0].deactivated_at,
@@ -1886,8 +1904,8 @@ const run = async () => {
         const invite = (json) => call('POST', 'users/invites', { token: S, json });
 
         // Nobody becomes staff by registering
-        await expect('Register from an unlisted (staff) domain', call('POST', 'register', { json: { neptun_code: 'ZZZ999', email: `x-${stamp}@staff-unlisted.invalid`, password: 'LongEnough1' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
-        await expect('Register from a subdomain of a listed domain', call('POST', 'register', { json: { neptun_code: 'ZZZ999', email: `x-${stamp}@sub.${TEST_STUDENT_DOMAIN}`, password: 'LongEnough1' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
+        await expect('Register from an unlisted (staff) domain', call('POST', 'register', { json: { neptun_code: 'ZZZ999', email: `x-${stamp}@staff-unlisted.invalid`, password: 'Long-Enough-Pass-1' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
+        await expect('Register from a subdomain of a listed domain', call('POST', 'register', { json: { neptun_code: 'ZZZ999', email: `x-${stamp}@sub.${TEST_STUDENT_DOMAIN}`, password: 'Long-Enough-Pass-1' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
         report((await pool.query('SELECT count(*)::int AS n FROM users WHERE email LIKE $1', [`x-${stamp}@%`])).rows[0].n === 0, 'No account was created by those registrations');
         await expect('The role-change route is gone', call('PUT', `users/${d.studentA.id}/role`, { token: S, json: { newRole: 'superadmin' } }), 404);
 
@@ -1908,7 +1926,7 @@ const run = async () => {
             'Admin invite: created, no programme, status sent', `${created.status} ${created.code || ''}`);
         const page = await call('GET', `invites/${token1}`);
         report(page.status === 200 && page.body.invite.role === 'superadmin' && Array.isArray(page.body.invite.programmes) && page.body.invite.programmes.length === 0, 'The accept page shows an admin invite without a programme', `${page.status}`);
-        await expect('Accept the admin invite', call('POST', `invites/${token1}/accept`, { json: { name: 'Security Check Admin', password: 'LongEnough1' } }), 200);
+        await expect('Accept the admin invite', call('POST', `invites/${token1}/accept`, { json: { name: 'Security Check Admin', password: 'Long-Enough-Pass-1' } }), 200);
         const newAdmin = (await pool.query('SELECT id, role, programme_id, is_verified, deactivated_at FROM users WHERE email = $1', [adminEmail])).rows[0];
         report(newAdmin?.role === 'superadmin' && newAdmin.programme_id === null && newAdmin.is_verified && !newAdmin.deactivated_at,
             'The new account is an active, verified admin', newAdmin ? `#${newAdmin.id}` : 'missing');
@@ -1928,7 +1946,7 @@ const run = async () => {
         const actingN = await actingTokenFor(N, d.studentA);
         await expect('Deactivate the new admin', call('PUT', `users/${newAdmin.id}/deactivate-admin`, { token: S }), 200);
         await expect('The deactivated admin is refused on the next request', call('GET', 'users/staff', { token: N }), 401, 'ACCOUNT_DEACTIVATED');
-        await expect('The deactivated admin cannot log in', call('POST', 'login', { json: { email: adminEmail, password: 'LongEnough1' } }), 403, 'ACCOUNT_DEACTIVATED');
+        await expect('The deactivated admin cannot log in', call('POST', 'login', { json: { email: adminEmail, password: 'Long-Enough-Pass-1' } }), 403, 'ACCOUNT_DEACTIVATED');
         await expect("The deactivated admin's acting session ends", call('GET', 'applications/mine', { token: actingN }), 401, 'ACTING_ENDED');
         const again = await call('PUT', `users/${newAdmin.id}/deactivate-admin`, { token: S });
         report(again.status === 200 && again.body.alreadyDeactivated === true, 'Deactivating again changes nothing', `${again.status}`);
@@ -1939,12 +1957,12 @@ const run = async () => {
         const token2 = tokenOf(reinvite.body?.link);
         const shown = await call('GET', `invites/${token2}`);
         report(reinvite.status === 201 && shown.body?.invite?.existingName === 'Security Check Admin', 'Re-invite a deactivated admin: the accept page keeps the name', `${reinvite.status}`);
-        const reaccepted = await call('POST', `invites/${token2}/accept`, { json: { password: 'AnotherPass2' } });
+        const reaccepted = await call('POST', `invites/${token2}/accept`, { json: { password: 'Another-Pass-Word-2' } });
         const back = (await pool.query('SELECT id, deactivated_at FROM users WHERE email = $1', [adminEmail])).rows;
         report(reaccepted.status === 200 && reaccepted.body.reactivated === true && back.length === 1 && back[0].id === newAdmin.id && !back[0].deactivated_at,
             'Re-invite reactivates the same admin account (same id)', `#${back[0]?.id}`);
-        await expect('The reactivated admin logs in with the new password', call('POST', 'login', { json: { email: adminEmail, password: 'AnotherPass2' } }), 200);
-        await expect('The old password no longer works', call('POST', 'login', { json: { email: adminEmail, password: 'LongEnough1' } }), 401, 'INVALID_CREDENTIALS');
+        await expect('The reactivated admin logs in with the new password', call('POST', 'login', { json: { email: adminEmail, password: 'Another-Pass-Word-2' } }), 200);
+        await expect('The old password no longer works', call('POST', 'login', { json: { email: adminEmail, password: 'Long-Enough-Pass-1' } }), 401, 'INVALID_CREDENTIALS');
 
         // The last admin: two admins deactivating each other at the same moment leave one
         const otherActive = (await pool.query("SELECT count(*)::int AS n FROM users WHERE role = 'superadmin' AND deactivated_at IS NULL AND id NOT IN ($1, $2)", [d.admin.id, newAdmin.id])).rows[0].n;
@@ -2028,12 +2046,12 @@ const run = async () => {
         const email = `domain-${stamp}${TEST_DOMAIN}`;
         const programmeIdOf = async (code) => (await pool.query('SELECT id FROM programmes WHERE code = $1', [code])).rows[0].id;
         await addToRoster(neptun, 'Domain Check Student', email, await programmeIdOf(d.programmeCodes[0]));
-        const registered = await call('POST', 'register', { json: { name: 'A Name Typed By Hand', email: email.toUpperCase(), password: 'LongEnough1', neptun_code: ` ${neptun.toLowerCase()} `, programme_code: d.programmeCodes[1] || 'NOPE', role: 'superadmin', language: 'en' } });
+        const registered = await call('POST', 'register', { json: { name: 'A Name Typed By Hand', email: email.toUpperCase(), password: 'Long-Enough-Pass-1', neptun_code: ` ${neptun.toLowerCase()} `, programme_code: d.programmeCodes[1] || 'NOPE', role: 'superadmin', language: 'en' } });
         const account = (await pool.query('SELECT id, role, name, programme_id FROM users WHERE email = $1', [email])).rows[0];
         report(registered.status === 200 && account?.role === 'student', 'Register from a listed domain: a student (a "role" in the request is ignored)', `${registered.status} ${account?.role}`);
         report(account?.name === 'Domain Check Student' && account.programme_id === null,
             'The name comes from the roster (a typed one is ignored); users.programme_id is not written', `${account?.name} ${account?.programme_id}`);
-        await expect('The same Neptun code registers again', call('POST', 'register', { json: { email, password: 'LongEnough1', neptun_code: neptun } }), 409, 'ALREADY_REGISTERED');
+        await expect('The same Neptun code registers again', call('POST', 'register', { json: { email, password: 'Long-Enough-Pass-1', neptun_code: neptun } }), 409, 'ALREADY_REGISTERED');
 
         const listed = await domains();
         const testDomain = (listed.body?.domains || []).find((row) => row.domain === TEST_STUDENT_DOMAIN);
@@ -2041,10 +2059,10 @@ const run = async () => {
         await expect('Remove the test domain', call('DELETE', `admin/domains/${testDomain?.id}`, { token: S }), 200);
         addedTestDomain = false; // removed through the API; added back below
         const blocked = `domain2-${stamp}${TEST_DOMAIN}`;
-        await expect('Register after the domain was removed', call('POST', 'register', { json: { email: blocked, password: 'LongEnough1', neptun_code: 'ZZZ998' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
+        await expect('Register after the domain was removed', call('POST', 'register', { json: { email: blocked, password: 'Long-Enough-Pass-1', neptun_code: 'ZZZ998' } }), 400, 'EMAIL_DOMAIN_NOT_ALLOWED');
         report((await pool.query('SELECT count(*)::int AS n FROM users WHERE email = $1', [blocked])).rows[0].n === 0, 'Nothing was created for the refused registration');
         await pool.query('UPDATE users SET is_verified = true WHERE id = $1', [account?.id || 0]);
-        await expect('An existing account from the removed domain still logs in', call('POST', 'login', { json: { email, password: 'LongEnough1' } }), 200);
+        await expect('An existing account from the removed domain still logs in', call('POST', 'login', { json: { email, password: 'Long-Enough-Pass-1' } }), 200);
         const readded = await call('POST', 'admin/domains', { token: S, json: { domain: `@${TEST_STUDENT_DOMAIN}` } });
         if (readded.status === 201) addedTestDomain = true;
         report(readded.status === 201 && readded.body.domain.domain === TEST_STUDENT_DOMAIN, 'Add a domain ("@" removed, lowercased)', `${readded.status}`);
@@ -2249,7 +2267,7 @@ const run = async () => {
                 'Closed at once, with the reason shown to students', `${closed?.state}`);
             await expect('Submitting while closed (direct API call)', call('POST', 'applications', { token: A, json: {} }), 403, 'SUBMISSIONS_CLOSED');
             await expect('Saving a draft while closed', call('PUT', 'drafts/mine', { token: A, json: { version: 1, data: {} } }), 403, 'SUBMISSIONS_CLOSED');
-            await expect('Registering while closed (direct API call)', call('POST', 'register', { json: { email: `closed-${stamp}${TEST_DOMAIN}`, password: 'LongEnough1', neptun_code: 'ZZZ996' } }), 403, 'APPLICATIONS_CLOSED');
+            await expect('Registering while closed (direct API call)', call('POST', 'register', { json: { email: `closed-${stamp}${TEST_DOMAIN}`, password: 'Long-Enough-Pass-1', neptun_code: 'ZZZ996' } }), 403, 'APPLICATIONS_CLOSED');
             report((await call('GET', 'settings/period')).body?.period?.state === 'closed_by_admin', 'The registration page knows it is closed');
             await expect('Close now while already closed', call('POST', `admin/semesters/${sid}/close-now`, { token: S, json: {} }), 409, 'PERIOD_NOT_OPEN');
             report((await stateOf(R)) !== undefined, 'Reviewers keep working (their status still answers)');
@@ -2308,7 +2326,7 @@ const run = async () => {
             'Late access: granted (lowercased); bad address, unlisted domain and staff address each refused on their own', JSON.stringify(granted.body?.results));
             const lateNeptun = `L${stamp.slice(-5).toUpperCase()}`.slice(0, 6).replace(/[^A-Z0-9]/g, 'X').padEnd(6, 'X');
             await addToRoster(lateNeptun, 'Late Student', lateEmail, (await pool.query('SELECT id FROM programmes WHERE code = $1', [d.programmeCodes[0]])).rows[0].id);
-            const registered = await call('POST', 'register', { json: { email: lateEmail.toUpperCase(), password: 'LongEnough1', neptun_code: lateNeptun } });
+            const registered = await call('POST', 'register', { json: { email: lateEmail.toUpperCase(), password: 'Long-Enough-Pass-1', neptun_code: lateNeptun } });
             report(registered.status === 200, 'With late access, registering while closed works (address matched without case)', `${registered.status} ${registered.code || ''}`);
             const lateStudent = (await pool.query('SELECT id FROM users WHERE email = $1', [lateEmail])).rows[0];
             if (lateStudent) {
@@ -2682,7 +2700,7 @@ const run = async () => {
             const page = await call('GET', `invites/${tokenOf(created.body?.link)}`);
             report(page.status === 200 && page.body.invite.programmes?.[0]?.role === 'extra' && page.body.invite.programmes[0].code === codeOfB,
                 'The accept page shows the programme and the role', `${page.status}`);
-            await expect('Accept the extra invite', call('POST', `invites/${tokenOf(created.body?.link)}/accept`, { json: { name: 'Security Check Extra', password: 'LongEnough1' } }), 200);
+            await expect('Accept the extra invite', call('POST', `invites/${tokenOf(created.body?.link)}/accept`, { json: { name: 'Security Check Extra', password: 'Long-Enough-Pass-1' } }), 200);
             const extra = (await pool.query("SELECT id, role FROM users WHERE email = $1", [email('extra')])).rows[0];
             const main = (await pool.query(
                 "SELECT u.id, u.deactivated_at FROM staff_programmes sp JOIN users u ON u.id = sp.user_id WHERE sp.programme_id = $1 AND sp.role = 'main' AND sp.ended_at IS NULL", [programmeOfB]
@@ -2987,7 +3005,7 @@ const run = async () => {
                 'Committee invite (short form): created, the programme as a committee link', `${created.status} ${created.code || ''}`);
             const page = await call('GET', `invites/${tokenOf(created.body?.link)}`);
             report(page.status === 200 && page.body.invite.role === 'committee' && page.body.invite.programmes?.[0]?.role === 'committee', 'The accept page shows a committee invite');
-            await expect('Accept the committee invite', call('POST', `invites/${tokenOf(created.body?.link)}/accept`, { json: { name: 'Security Check Member', password: 'LongEnough1' } }), 200);
+            await expect('Accept the committee invite', call('POST', `invites/${tokenOf(created.body?.link)}/accept`, { json: { name: 'Security Check Member', password: 'Long-Enough-Pass-1' } }), 200);
             const member = (await pool.query('SELECT id, role, programme_id FROM users WHERE email = $1', [email('member')])).rows[0];
             const links = (await pool.query('SELECT role FROM staff_programmes WHERE user_id = $1 AND ended_at IS NULL', [member.id])).rows.map((r) => r.role);
             report(member.role === 'committee' && member.programme_id === null && JSON.stringify(links) === '["committee"]',
@@ -3033,7 +3051,7 @@ const run = async () => {
             }
             await expect('Remove the committee member', call('PUT', `users/${member.id}/remove-reviewer`, { token: S }), 200);
             await expect('A removed member: the committee page', call('GET', 'committee/me', { token: M }), 401, 'ACCOUNT_DEACTIVATED');
-            await expect('A removed member: login', call('POST', 'login', { json: { email: email('member'), password: 'LongEnough1' } }), 403, 'ACCOUNT_DEACTIVATED');
+            await expect('A removed member: login', call('POST', 'login', { json: { email: email('member'), password: 'Long-Enough-Pass-1' } }), 403, 'ACCOUNT_DEACTIVATED');
             const ended = (await pool.query('SELECT count(*) FILTER (WHERE ended_at IS NULL)::int AS current FROM staff_programmes WHERE user_id = $1', [member.id])).rows[0].current;
             report(ended === 0, 'Every committee link ended (kept for history)');
         } finally {
@@ -3434,7 +3452,7 @@ const run = async () => {
             const programmeId = (await pool.query(
                 "INSERT INTO programmes (code, name_en, name_hu, name_de) VALUES ($1, 'Security Check Accounts', 'Security Check Accounts', 'Security Check Accounts') RETURNING id", [code]
             )).rows[0].id;
-            const passwordHash = await bcrypt.hash('Check1234!', 4);
+            const passwordHash = await bcrypt.hash('Check-Password-1234', 4);
             const person = async (key, role, links = []) => {
                 const user = (await pool.query(
                     "INSERT INTO users (name, email, password, role, is_verified) VALUES ($1, $2, $3, $4, true) RETURNING id, role, name, email",
@@ -3446,7 +3464,7 @@ const run = async () => {
                 made.push(user.id);
                 return user;
             };
-            const logIn = (email) => call('POST', 'login', { json: { email, password: 'Check1234!' } });
+            const logIn = (email) => call('POST', 'login', { json: { email, password: 'Check-Password-1234' } });
             const linksOf = async (id) => (await pool.query(
                 "SELECT role || CASE WHEN role = 'extra' THEN CASE WHEN can_assist THEN '+assist' ELSE '+standby' END ELSE '' END AS l FROM staff_programmes WHERE user_id = $1 AND ended_at IS NULL ORDER BY role", [id]
             )).rows.map((r) => r.l).join(',');
@@ -3489,7 +3507,7 @@ const run = async () => {
             const invitedEmail = `${STAFF_TEST_PREFIX}aa-invited-${stamp.toLowerCase()}${TEST_DOMAIN}`;
             const invited = await call('POST', 'users/invites', { token: S, json: { email: invitedEmail, role: 'committee', language: 'en', programmes: [{ code, role: 'committee' }] } });
             const accepted = invited.body?.link
-                ? await call('POST', `invites/${invited.body.link.split('/').pop()}/accept`, { json: { name: `${NAME} invited`, password: 'Check1234!' } })
+                ? await call('POST', `invites/${invited.body.link.split('/').pop()}/accept`, { json: { name: `${NAME} invited`, password: 'Check-Password-1234' } })
                 : { status: invited.status };
             const invitedUser = (await pool.query('SELECT id FROM users WHERE email = $1', [invitedEmail])).rows[0];
             report(accepted.status === 200 && invitedUser, 'Invite and accept a new committee member', `${invited.status} / ${accepted.status}`);
@@ -3518,7 +3536,7 @@ const run = async () => {
             const who = (await pool.query('SELECT u.name FROM application_events e JOIN users u ON u.id = e.actor_id WHERE e.application_id = $1', [appId])).rows[0];
             report(who?.name === hist.name, 'The name stays on their history entry');
             await expect('A deleted account cannot log in with its old address', logIn(hist.email), 401, 'INVALID_CREDENTIALS');
-            await expect('Nor with the placeholder', call('POST', 'login', { json: { email: `deleted-${hist.id}@invalid`, password: 'Check1234!' } }), 401, 'INVALID_CREDENTIALS');
+            await expect('Nor with the placeholder', call('POST', 'login', { json: { email: `deleted-${hist.id}@invalid`, password: 'Check-Password-1234' } }), 401, 'INVALID_CREDENTIALS');
             const staffList = (await call('GET', 'users/staff', { token: S })).body?.staff || [];
             report(!staffList.some((p) => p.id === hist.id), 'A deleted account is in no list');
             const reinvite = await call('POST', 'users/invites', { token: S, json: { email: hist.email, role: 'reviewer', language: 'en', programmes: [{ code, role: 'extra' }] } });
@@ -4341,10 +4359,111 @@ const run = async () => {
     report(forgot.status === 200 && forgot.body && forgot.body.success === true && forgot.body.message === FORGOT_MESSAGE,
         'Forgot password, unknown address (no email sent)', `${forgot.status}, same text as for a real address`);
     await expect('Forgot password, email that is not text', call('POST', 'forgot-password', { json: { email: 123 } }), 400, 'MISSING_FIELDS');
-    await expect('Reset password, bad link', call('POST', 'reset-password/not-a-real-link', { json: { newPassword: 'Abcdef12!' } }), 400, 'INVALID_RESET_LINK');
+    await expect('Reset password, bad link', call('POST', 'reset-password/not-a-real-link', { json: { newPassword: 'A-New-Password-2026' } }), 400, 'INVALID_RESET_LINK');
     await expect('Verify email, bad link', call('GET', 'verify/not-a-real-link'), 400, 'INVALID_VERIFY_LINK');
     await expect('Email link, bad link', call('GET', 'email-link/not-a-real-link'), 410, 'INVALID_LINK');
     await expect('Public route ignores a stale token', call('POST', 'login', { token: expiredToken(d.studentA), json: { email: UNKNOWN_EMAIL, password: 'x' } }), 401, 'INVALID_CREDENTIALS');
+
+    section('6b. Password rule and login lock (NIST SP 800-63B-4)');
+    {
+        await resetOwnIpRows(); // a full register and login quota for this section
+        const stamp = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+        const short = 'x'.repeat(MIN_PASSWORD_LENGTH - 1);
+        const tooLong = 'x'.repeat(MAX_PASSWORD_LENGTH + 1);
+        const fieldOf = (r) => r.body?.errors?.[0]?.field;
+
+        // Register: the rule is checked before anything is looked up (any Neptun code will do)
+        const regEmail = testEmail('pw');
+        const register = (password) => call('POST', 'register', { json: { neptun_code: 'ZZZ999', email: regEmail, password } });
+        const regShort = await register(short);
+        report(regShort.status === 400 && regShort.code === 'PASSWORD_TOO_SHORT' && fieldOf(regShort) === 'password' && regShort.body.errors[0].params?.min === MIN_PASSWORD_LENGTH,
+            `Register: ${MIN_PASSWORD_LENGTH - 1} characters is refused under the password field`, `${regShort.status} ${regShort.code} ${fieldOf(regShort)}`);
+        const regLong = await register(tooLong);
+        report(regLong.status === 400 && regLong.code === 'PASSWORD_TOO_LONG' && regLong.body.errors[0].params?.max === MAX_PASSWORD_LENGTH,
+            `Register: ${MAX_PASSWORD_LENGTH + 1} characters is refused`, `${regLong.status} ${regLong.code}`);
+        const regBytes = await register('😀'.repeat(19)); // 19 characters but 76 bytes: bcrypt would cut it
+        report(regBytes.status === 400 && regBytes.code === 'PASSWORD_TOO_LONG', 'Register: more than 72 bytes is refused', `${regBytes.status} ${regBytes.code}`);
+        await expect('Register: the email as the password', register(regEmail.toUpperCase()), 400, 'PASSWORD_TOO_COMMON');
+        await expect('Register: a very common password', register('password12345678'), 400, 'PASSWORD_TOO_COMMON');
+
+        // Two temporary students with test addresses (removed with removeTestStudents)
+        const goodPassword = 'a quiet river at dawn';
+        const hash = await bcrypt.hash(goodPassword, 4);
+        // A made-up Neptun code (every student has one), 'W' + 5 random letters or digits
+        const neptunCode = () => `W${crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 5)}`;
+        const temp = async (label, verified) => (await pool.query(
+            `INSERT INTO users (name, email, password, role, is_verified, neptun_code) VALUES ($1, $2, $3, 'student', $4, $5) RETURNING id, email`,
+            [`Security Check ${label}`, testEmail(label), hash, verified, neptunCode()]
+        )).rows[0];
+        const locked = await temp(`lock-${stamp}`, true);
+        const unverified = await temp(`unverified-${stamp}`, false);
+        const login = (email, password) => call('POST', 'login', { json: { email, password } });
+        const resetLink = async (user) => {
+            const token = `security-check-${stamp}-${user.id}-${Math.random().toString(36).slice(2)}`;
+            await pool.query('UPDATE users SET reset_password_token = $2, reset_password_expires = $3 WHERE id = $1', [user.id, token, Date.now() + 60 * 60 * 1000]);
+            return token;
+        };
+
+        // Reset: the same rule, under newPassword, and the account's own email is refused
+        const token = await resetLink(locked);
+        const reset = (newPassword) => call('POST', `reset-password/${token}`, { json: { newPassword } });
+        const resetShort = await reset(short);
+        report(resetShort.status === 400 && resetShort.code === 'PASSWORD_TOO_SHORT' && fieldOf(resetShort) === 'newPassword',
+            `Reset: ${MIN_PASSWORD_LENGTH - 1} characters is refused under the newPassword field`, `${resetShort.status} ${resetShort.code} ${fieldOf(resetShort)}`);
+        await expect('Reset: too long', reset(tooLong), 400, 'PASSWORD_TOO_LONG');
+        await expect("Reset: the account's email as the password", reset(locked.email), 400, 'PASSWORD_TOO_COMMON');
+        await expect("Reset: the part before the @", reset(locked.email.split('@')[0]), 400, 'PASSWORD_TOO_COMMON');
+        report((await pool.query('SELECT password FROM users WHERE id = $1', [locked.id])).rows[0].password === hash, 'Refused resets changed nothing');
+
+        await expect('Login with an email that is not text', call('POST', 'login', { json: { email: 123, password: 'x' } }), 400, 'MISSING_FIELDS');
+        await expect('Login with a password that is not text', call('POST', 'login', { json: { email: locked.email, password: { $ne: '' } } }), 400, 'MISSING_FIELDS');
+
+        // The lock: LOGIN_MAX_FAILURES wrong passwords, then refused, even with the right password
+        const failures = async (email) => {
+            const answers = [];
+            for (let i = 0; i < LIMITS.loginMaxFailures; i += 1) answers.push(await login(email, `wrong password number ${i}`));
+            return answers;
+        };
+        const lockedAnswer = (r) => r.status === 429 && r.code === 'LOGIN_LOCKED' && r.body?.params?.minutes === LIMITS.loginLockMinutes;
+        const realFails = await failures(locked.email);
+        report(realFails.every((r) => r.status === 401 && r.code === 'INVALID_CREDENTIALS'),
+            `${LIMITS.loginMaxFailures} wrong passwords: each one the generic 401`, realFails.map((r) => r.status).join(','));
+        const rightWhileLocked = await login(locked.email, goodPassword);
+        report(lockedAnswer(rightWhileLocked), `Then locked for ${LIMITS.loginLockMinutes} minutes, even with the right password`, `${rightWhileLocked.status} ${rightWhileLocked.code} ${JSON.stringify(rightWhileLocked.body?.params)}`);
+        report(!rightWhileLocked.body?.token, 'No token while locked');
+
+        // An email with no account: exactly the same answers and the same lock
+        const nobody = testEmail(`nobody-${stamp}`);
+        const unknownFails = await failures(nobody);
+        const unknownLocked = await login(nobody, goodPassword);
+        report(unknownFails.every((r) => r.status === 401 && r.code === 'INVALID_CREDENTIALS' && r.body?.error === realFails[0].body?.error) && lockedAnswer(unknownLocked),
+            'An unknown email: the same 401s, then the same lock', `${unknownFails.map((r) => r.status).join(',')} then ${unknownLocked.status} ${unknownLocked.code}`);
+
+        // Forgot password still works during the lock, and a reset unlocks at once
+        const forgotLocked = await call('POST', 'forgot-password', { json: { email: locked.email } });
+        report(forgotLocked.status === 200 && forgotLocked.body?.message === FORGOT_MESSAGE, 'Forgot password works while locked', `${forgotLocked.status}`);
+        const newPassword = 'a new quiet river at dusk';
+        await expect('Reset while locked', call('POST', `reset-password/${await resetLink(locked)}`, { json: { newPassword } }), 200);
+        await expect('After the reset: logs in at once with the new password', login(locked.email, newPassword), 200);
+
+        // The lock lasts LOGIN_LOCK_MINUTES from the failure that locked it, then the count starts
+        // from zero: the first wrong password after it is a normal 401, not a new lock
+        await failures(locked.email);
+        const lockRows = await pool.query(
+            "UPDATE rate_limit_hits SET hit_at = hit_at - make_interval(mins => $3) WHERE bucket = $1 AND key_hash = $2 RETURNING id",
+            [LOGIN_BUCKETS.LOCK, hashKey(normalizeEmail(locked.email)), LIMITS.loginLockMinutes]
+        );
+        report(lockRows.rowCount === 1, 'Locked again (one lock row; its failures were cleared)', `${lockRows.rowCount} lock row(s)`);
+        await expect('After the lock time: the first wrong password is a normal 401', login(locked.email, 'wrong again after the lock'), 401, 'INVALID_CREDENTIALS');
+        await expect('... and the right password works', login(locked.email, newPassword), 200);
+
+        // Unverified: a wrong password says nothing about the account; the right one says "verify"
+        await expect('Unverified account, wrong password: the generic 401', login(unverified.email, 'not the password at all'), 401, 'INVALID_CREDENTIALS');
+        await expect('Unverified account, right password: verify your email', login(unverified.email, goodPassword), 403, 'EMAIL_NOT_VERIFIED');
+
+        const removed = await removeTestStudents();
+        console.log(`(removed the ${removed} temporary student(s) of the password and lock checks)`);
+    }
 
     section('7. CORS');
     const allowed = await call('GET', 'settings/status', { headers: { Origin: FRONTEND_ORIGIN } });

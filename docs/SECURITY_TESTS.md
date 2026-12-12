@@ -57,8 +57,9 @@ The script prints `PASS`, `FAIL` or `SKIP` per check and a total in the form `pa
 ### Safety rules built into the script
 
 - **Changes no data and sends no emails.** Every request is either read-only or one the server must refuse *before* it saves anything. The one exception is the rate-limit checks (section 8), which add rows to `rate_limit_hits`. The script deletes exactly those rows at the end, even after a crash: this computer's IP and its own test addresses, from the start of the run. Otherwise this computer would stay rate-limited for an hour. Other requests:
-  - forgot password uses an address that does not exist
-  - the only login attempts use wrong passwords
+  - forgot password uses an address that does not exist (except once in section 6b, for a temporary student with an `@security-check.invalid` address)
+  - login attempts use wrong passwords, except for the temporary students of section 6b and the staff accounts the script creates itself; all of them are removed at the end
+  - login failures and locks (section 6b) are cleared at the start of a run for the test addresses, student A and this computer's IP, and every login failure or lock the run caused is deleted at the end, so a second run straight after, or a real login, is never locked by it
 - **Destructive checks are guarded.** "Student A deletes B's file" and the submit checks would really delete or save something if a check were broken. They only run after the read-only check "A opens B's file" has passed; otherwise they are skipped. In addition, every submit check attaches B's file, so even a broken course check would still be stopped by the file check and nothing could be saved.
 - **Compatibility probe before any submit test.** Every submit test relies on the server reading the same fields as the script. On 2026-10-28 the check was run against a backend that had not been restarted after a code change: the old code did not understand the new request shape, saw no files, and **saved 32 empty applications** (cleaned up with a dev-data reset). Since then a probe runs first: it is refused by every version (empty target course list), but only the current code reports both of its mistakes with their field paths. Otherwise all submit tests are skipped with "restart the backend". Tested against a real older version of the backend: nothing was saved.
 - **Every file the server stores during the check is deleted at the end**, including files an outdated server accepted although it should have refused them.
@@ -355,6 +356,15 @@ Also checked in round 2: an application period overlapping another semester's (`
 | | | Register a student with an unknown programme, or without one | `400 INVALID_PROGRAMME` |
 | | | Register with an email that is not text | `400 MISSING_FIELDS` |
 | | | Register a student with another student's Neptun code, also written in lower case with spaces | `400 NEPTUN_TAKEN` |
+| 6b | **Password rule** (NIST SP 800-63B-4) | Register and reset with 14 characters | `400 PASSWORD_TOO_SHORT` under `password` / `newPassword`, `params.min` 15 |
+| | | Register and reset with 65 characters; register with 19 emoji (76 bytes, over bcrypt's 72) | `400 PASSWORD_TOO_LONG`, `params.max` 64 |
+| | | The email (any case), the part before the @, or a very common password | `400 PASSWORD_TOO_COMMON`; a refused reset changes nothing |
+| | **Login lock** | Login with an email or a password that is not text | `400 MISSING_FIELDS` (no 500) |
+| | | 5 wrong passwords, then the right one | five `401 INVALID_CREDENTIALS`, then `429 LOGIN_LOCKED` with `params.minutes` 15 and no token |
+| | | The same for an email with no account | the same 401s (same text), then the same lock |
+| | | Forgot password while locked; reset; log in | `200` each; the reset unlocks at once |
+| | | Locked again, then the lock row is moved back by the lock time; a wrong password; the right one | one lock row (failures cleared); a normal `401`, not a new lock; `200` |
+| | | Unverified account: a wrong password; the right one | `401 INVALID_CREDENTIALS` (says nothing about the account); `403 EMAIL_NOT_VERIFIED` |
 | 7 | **CORS** | The frontend address is allowed | `Access-Control-Allow-Origin` set |
 | | | Download file names are readable | `Content-Disposition` exposed |
 | | | A foreign website gets no CORS headers, and no server error | no CORS headers |
@@ -379,6 +389,7 @@ With rate limiting, the 6 requests for the real address led to only 3 email atte
 
 | Date | Server | Result |
 |---|---|---|
+| 2026-12-12 | throwaway copy after `seed:dev`, the application period reopened; the password rule and the login lock (section 6b) | **1222 passed, 0 failed, 2 skipped** (1224 checks), twice in a row; the same two skips. Temporary students removed, no login failures or locks left |
 | 2026-11-25 | throwaway copy with migration 031, daily summary switches (section 4ah) | **1101 passed, 0 failed, 2 skipped** (1103 checks); the same two skips. Temporary people and programme removed |
 | 2026-11-24 | throwaway copy with migration 030, universities removed (section 4ag); also every migration 001–030, `seed:dev` and `demo:seed` (`DEMO_DB_NAME`) on empty databases | **1082 passed, 0 failed, 2 skipped** (1084 checks); the same two skips. Throwaway databases and buckets removed |
 | 2026-11-24 | throwaway copy with migration 029, programmes protected from cascading deletes (section 4af) | **1080 passed, 0 failed, 2 skipped** (1082 checks); the same two skips. Temporary programmes, reviewer and invite removed |
@@ -562,6 +573,21 @@ How it works:
 - **Any future public route that sends email** (e.g. "resend verification") must use the same limiter (`takeSlot` in `backend/utils/rateLimit.js`).
 - **Keep the limits the same for the server and the script.** The script reads the limits from `backend/.env`; if the server runs with different values, section 8 will fail.
 
+## Login lock (`backend/utils/loginLock.js`)
+
+| What | Limit | Over the limit |
+|---|---|---|
+| Wrong passwords per email | 5 (`LOGIN_MAX_FAILURES`) in 15 minutes | the email is locked for exactly 15 minutes (`LOGIN_LOCK_MINUTES`) from the 5th failure: `429 LOGIN_LOCKED` with the minutes left, even for the right password |
+| Wrong passwords per IP | 100 (`RATE_LIMIT_LOGIN_PER_IP`) in 15 minutes | `429 LOGIN_LOCKED` for every email from that IP until its oldest failure is 15 minutes old |
+
+How it works:
+- **Keyed by the normalised email, not the account**, in the same `rate_limit_hits` table (HMAC, no plain addresses, no new table or user columns). An email with no account is counted and locked exactly like a real one, and gets the same answers.
+- **The 5th failure writes one lock row and clears the failures.** "Locked" means a lock row younger than the lock time, so the lock lasts exactly 15 minutes, and afterwards the count starts from zero (no instant new lock from old failures).
+- **The lock is checked before the user is looked up.** A deleted account or an email with no account is compared against a dummy bcrypt hash (cost 10, made at startup), so every 401 takes the same time.
+- **Only after the right password** come "verify your email" and "deactivated", so they never tell a stranger that an account exists.
+- **A correct password and a successful password reset clear the email's failures and lock.** Forgot password is not locked: it is the way out the lock message points to.
+- **Only failed logins count for the IP**, so a campus behind one IP (eduroam, labs) can still log in freely.
+
 ---
 
 ## 2. Browser checklist
@@ -585,7 +611,7 @@ Run with both servers started (`backend`: `node server.js`, `frontend`: `npm sta
 | B13 | Term book download (admin) | Superadmin → Term Archive: generate a book, then Download | PDF saves with its name and opens |
 | B14 | Evidence is private | Copy a file name and open `http://localhost:9000/transcripts/<file name>` | Access denied (the bucket is private) |
 
-**Group 2: programmes** (test accounts from `npm run seed:dev`, password `Test1234!`)
+**Group 2: programmes** (test accounts from `npm run seed:dev`, password `Test-Password-2026`; made by an older seed: `Test1234!`)
 
 | # | Test | Steps | Expected |
 |---|---|---|---|
@@ -769,7 +795,9 @@ The highlighter's rules are tested in Node (`frontend/src/highlighter.js`), with
 - **CORS is a browser rule.** It stops other websites from reading API answers in a user's browser. It does not stop direct requests (curl, scripts); those are protected by the login token and role checks above.
 - **Register reveals registered addresses and Neptun codes.** Signing up with an address that already has an account answers `400 EMAIL_TAKEN` ("Email already registered"), and a Neptun code that is already used answers `400 NEPTUN_TAKEN`, so anyone can check whether an address or Neptun code is registered. Closing this would mean always answering "check your inbox" and emailing the existing account owner instead; not done yet.
 - **Someone can use up another person's reset emails.** Sending 3 forgot-password requests for a classmate's address blocks reset emails to that address for up to one hour. This is the unavoidable trade-off of a per-address limit; the block always ends after an hour.
-- **Shared IPs.** A whole campus can share one IP (eduroam, computer labs). That is why the per-IP limits are generous (30 per hour); they can be changed in `.env`.
+- **Shared IPs.** A whole campus can share one IP (eduroam, computer labs). That is why the per-IP limits are generous (30 per hour; 100 failed logins per 15 minutes); they can be changed in `.env`.
+- **The password rule follows NIST SP 800-63B-4**: at least 15 characters for a password that is the only login factor, at least 64 characters allowed (here at most 64 characters and 72 bytes, bcrypt's limit), no composition rules ("a digit and a symbol"), and a check against common passwords and the user's own email. The common-password list is short and built in, not a full breached-password service; `PASSWORD_BLOCKED_WORDS` in `.env` adds words of this deployment (e.g. the university's short name). Existing accounts keep their passwords: the rule applies when a password is set, never at login.
+- **Someone can lock another person's login for 15 minutes** by typing 5 wrong passwords for their email. This is the trade-off of a per-email lock; the owner can still reset their password at once (forgot password is never locked), and the lock always ends after 15 minutes.
 - ~~Forgot password timing~~ **(fixed 2026-10-28).** A real address used to take about 1.9 s longer than an unknown one, because the email was sent before replying. The reply now comes straight after the lookup in both cases (see section 1).
 - **Older evidence files without an owner tag.** A few files uploaded before ownership tagging can be opened by reviewers and the superadmin, but not by the student who uploaded them. No other student can open them either.
 - ~~Impersonation shows every programme's courses~~ **(fixed in admin round Group 1).** Acting as a student uses the student's own session, so the course picker shows only their programme's courses.
