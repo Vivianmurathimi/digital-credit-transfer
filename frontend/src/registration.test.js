@@ -33,12 +33,36 @@ const registerPage = () => render(
         </Routes>
     </MemoryRouter>
 );
-const fillRegister = () => {
+const fillRegister = (password = 'a quiet river at dawn') => {
     fireEvent.change(screen.getByLabelText('register_neptun'), { target: { value: ' abc 123' } });
     fireEvent.change(screen.getByLabelText('register_email'), { target: { value: 'anna@students.example' } });
-    fireEvent.change(screen.getByLabelText('register_password'), { target: { value: 'LongEnough1' } });
+    fireEvent.change(screen.getByLabelText('register_password'), { target: { value: password } });
     fireEvent.click(screen.getByRole('button', { name: 'register_button' }));
 };
+
+test('Password rule before sending: 14 characters or the email part shows an error under the field', async () => {
+    registerPage();
+    expect(screen.getByText('password_rule_hint')).toBeInTheDocument();
+    fillRegister('fourteen chars'); // 14
+    expect(await screen.findByText('errors.PASSWORD_TOO_SHORT')).toBeInTheDocument();
+    expect(screen.getByLabelText('register_password')).toHaveAttribute('aria-invalid', 'true');
+    fillRegister('anna');
+    expect(await screen.findByText('errors.PASSWORD_TOO_SHORT')).toBeInTheDocument();
+    fillRegister('anna@students.example');
+    expect(await screen.findByText('errors.PASSWORD_TOO_COMMON')).toBeInTheDocument();
+    expect(http.post).not.toHaveBeenCalled();
+});
+
+test("The server's password refusal (a common password) is shown under the field", async () => {
+    http.post.mockReturnValue(refusal({
+        code: 'PASSWORD_TOO_COMMON', error: 'This password is too easy to guess', field: 'password',
+        errors: [{ field: 'password', code: 'PASSWORD_TOO_COMMON', error: 'This password is too easy to guess', params: {} }],
+    }));
+    registerPage();
+    fillRegister('password12345678');
+    expect(await screen.findByText('errors.PASSWORD_TOO_COMMON')).toBeInTheDocument();
+    expect(screen.getByLabelText('register_password')).toHaveAttribute('aria-invalid', 'true');
+});
 
 test('Register asks only for the Neptun code, email and password, and sends nothing else', async () => {
     http.post.mockReturnValue(answer({ success: true, name: 'Kiss Anna', programmes: PROGRAMMES }));

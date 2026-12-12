@@ -2,8 +2,10 @@ import React, { useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import http from '../http';
 import { useTranslation } from 'react-i18next';
-import { getErrorMessage } from '../errorMessage';
+import { getErrorMessage, getFieldErrors } from '../errorMessage';
 import PasswordInput from './PasswordInput';
+import { FieldError, inputStyle } from './Register';
+import { MIN_PASSWORD_LENGTH, isPasswordValid, passwordErrorText } from '../passwordRules';
 
 const ResetPassword = () => {
     const { t } = useTranslation();
@@ -14,12 +16,17 @@ const ResetPassword = () => {
     const [confirmPassword, setConfirmPassword] = useState('');
     const [message, setMessage] = useState('');
     const [error, setError] = useState('');
+    const [passwordError, setPasswordError] = useState(''); // shown under the new password
 
     const handleSubmit = async (e) => {
         e.preventDefault();
         setMessage('');
         setError('');
 
+        // The password rule, before sending (the server also refuses the account's own email)
+        const problem = passwordErrorText(isPasswordValid(newPassword), t);
+        setPasswordError(problem);
+        if (problem) return;
         if (newPassword !== confirmPassword) {
             return setError(t('reset_error_password_mismatch'));
         }
@@ -29,7 +36,9 @@ const ResetPassword = () => {
             setMessage(t('reset_success_message')); // the server's text is English only; the page uses its own
             setTimeout(() => navigate('/login'), 2000);
         } catch (err) {
-            setError(getErrorMessage(err, t, 'reset_error_default'));
+            const fields = getFieldErrors(err, t);
+            if (fields.newPassword) setPasswordError(fields.newPassword);
+            else setError(getErrorMessage(err, t, 'reset_error_default'));
         }
     };
 
@@ -42,17 +51,23 @@ const ResetPassword = () => {
 
             <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
                 <div>
-                    <label style={{ fontWeight: 'bold' }}>{t('reset_new_password_label')}</label>
-                    <PasswordInput 
-                        value={newPassword} 
-                        onChange={(e) => setNewPassword(e.target.value)} 
-                        style={{ width: '100%', padding: '10px', boxSizing: 'border-box', marginTop: '5px', border: '1px solid var(--border-strong)', borderRadius: '4px' }} 
+                    <label htmlFor="reset-new-password" style={{ fontWeight: 'bold' }}>{t('reset_new_password_label')}</label>
+                    <PasswordInput
+                        id="reset-new-password"
+                        value={newPassword}
+                        onChange={(e) => { setNewPassword(e.target.value); setPasswordError(''); }}
+                        invalid={!!passwordError} describedBy={passwordError ? 'reset-password-error' : 'reset-password-hint'}
+                        style={inputStyle(!!passwordError)}
                         placeholder={t('reset_password_placeholder')}
                     />
+                    {passwordError
+                        ? <FieldError id="reset-password-error" message={passwordError} />
+                        : <div id="reset-password-hint" style={{ color: 'var(--text-muted)', fontSize: '12px', marginTop: '4px' }}>{t('password_rule_hint', { min: MIN_PASSWORD_LENGTH })}</div>}
                 </div>
                 <div>
-                    <label style={{ fontWeight: 'bold' }}>{t('reset_confirm_password_label')}</label>
-                    <PasswordInput 
+                    <label htmlFor="reset-confirm-password" style={{ fontWeight: 'bold' }}>{t('reset_confirm_password_label')}</label>
+                    <PasswordInput
+                        id="reset-confirm-password"
                         value={confirmPassword} 
                         onChange={(e) => setConfirmPassword(e.target.value)} 
                         style={{ width: '100%', padding: '10px', boxSizing: 'border-box', marginTop: '5px', border: '1px solid var(--border-strong)', borderRadius: '4px' }} 

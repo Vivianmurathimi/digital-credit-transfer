@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next';
 
 // Password field with an eye button to show or hide what was typed.
 // Hidden by default; each field keeps its own show/hide state.
-const PasswordInput = ({ id, value, onChange, placeholder, style }) => {
+// invalid / describedBy: optional, for a field with an error or hint underneath
+const PasswordInput = ({ id, value, onChange, placeholder, style, invalid, describedBy }) => {
     const { t } = useTranslation();
     const [visible, setVisible] = useState(false);
     const label = t(visible ? 'password_hide' : 'password_show');
@@ -16,6 +17,8 @@ const PasswordInput = ({ id, value, onChange, placeholder, style }) => {
                 value={value}
                 onChange={onChange}
                 placeholder={placeholder}
+                aria-invalid={invalid || undefined}
+                aria-describedby={describedBy}
                 required
                 style={{ ...style, marginTop: 0, paddingRight: '40px' }}
             />

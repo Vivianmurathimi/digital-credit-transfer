@@ -9,6 +9,8 @@ const sendEmail = require('../utils/sendEmail');
 const { normalizeLanguage, buildAccountEmail } = require('../utils/emailTemplates');
 const { checkEmailLink } = require('../utils/emailLink');
 const sendError = require('../utils/sendError');
+const { sendValidationErrors } = sendError;
+const { checkPassword } = require('../utils/passwordRules');
 const { FRONTEND_URL } = require('../config/urls');
 const { LIMITS, takeSlot, normalizeEmail, clientIp } = require('../utils/rateLimit');
 const { NEPTUN_PATTERN, normalizeNeptun, normalizePersonName, checkPerson } = require('../utils/roster');
@@ -44,6 +46,9 @@ router.post('/register', async (req, res) => {
     if (![neptun_code, email, password].every((value) => typeof value === 'string' && value.trim())) {
         return sendError(res, 400, 'MISSING_FIELDS', 'All fields required');
     }
+    // The password rule (utils/passwordRules.js), before anything is looked up or hashed
+    const passwordProblem = checkPassword(password, { email });
+    if (passwordProblem) return sendValidationErrors(res, [{ field: 'password', ...passwordProblem }]);
 
     try {
         const lowerEmail = normalizeEmail(email);
@@ -323,9 +328,9 @@ router.post('/forgot-password', async (req, res) => {
 // --- RESET PASSWORD ROUTE ---
 router.post('/reset-password/:token', async (req, res) => {
     const { token } = req.params;
-    const { newPassword } = req.body;
+    const { newPassword } = req.body || {};
 
-    if (!newPassword) return sendError(res, 400, 'MISSING_FIELDS', 'New password is required');
+    if (typeof newPassword !== 'string' || !newPassword) return sendError(res, 400, 'MISSING_FIELDS', 'New password is required');
 
     try {
         // 1. Find user by token AND ensure the token hasn't expired
@@ -339,6 +344,9 @@ router.post('/reset-password/:token', async (req, res) => {
         }
 
         const user = result.rows[0];
+        // The password rule (utils/passwordRules.js); the account's own email may not be the password
+        const passwordProblem = checkPassword(newPassword, { email: user.email });
+        if (passwordProblem) return sendValidationErrors(res, [{ field: 'newPassword', ...passwordProblem }]);
 
         // 2. Hash the new password
         const salt = await bcrypt.genSalt(10);
