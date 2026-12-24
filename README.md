@@ -7,35 +7,81 @@ the admin manages semesters, access, domains and students.
 `backend/` is the Express API (PostgreSQL, MinIO), `frontend/` the React app.
 More detail on the reviewer side: [backend/REVIEWER.md](backend/REVIEWER.md).
 
-## Before a migration: back up the database
-
-Some migrations convert and then drop old columns (e.g. 016, the semester times). Each migration
-runs in one transaction and checks its row counts, but always take a backup first. From the
-project folder, with the database in the Docker container `credit_system_db`:
-
-```
-docker exec credit_system_db pg_dump -U user -Fc credit_db > backup-credit_db-$(date +%Y%m%d-%H%M).dump
-```
-
-(Without Docker: `pg_dump -h localhost -U <DB_USER> -Fc <DB_NAME> > backup.dump`, values from
-`backend/.env`.) Backups (`*.dump`) are ignored by Git. To restore one:
-
-```
-docker exec -i credit_system_db pg_restore -U user -d credit_db --clean --if-exists < backup-credit_db-YYYYMMDD-HHMM.dump
-```
-
 ## Running it
 
-From `backend`:
+You need Node.js (22 or newer) and Docker Desktop. The same steps work on macOS, Linux and Windows.
+
+First time, from `backend`:
 
 ```
-npm run migrate      # apply the database migrations (safe to run any time)
-node server.js       # the backend on the development database (DB_NAME in backend/.env)
+docker compose up -d       # PostgreSQL, MinIO (files) and Mailpit (test emails), each in a container
+cp .env.example .env       # Windows (PowerShell or cmd): copy .env.example .env
+npm install
+npm run migrate            # create the tables
+npm run seed:dev           # optional: test accounts and courses (see "Development test accounts")
 ```
 
-From `frontend`: `npm start` (http://localhost:3000).
+`.env.example` already matches `docker-compose.yml`, so the backend starts with it as it is. Give
+`JWT_SECRET` your own value (the file says how); on a real server, replace every password.
+Emails go to Mailpit: open http://localhost:8026 to read them.
+
+Every time, from `backend`:
+
+```
+docker compose up -d       # if the containers are not running
+npm run migrate            # apply new migrations (safe to run any time)
+node server.js             # the backend on the development database (DB_NAME in backend/.env)
+```
+
+From `frontend` (first time `npm install`): `npm start` (http://localhost:3000).
 
 Only one backend can use the port at a time: stop `node server.js` before `npm run demo:start`, and the other way round.
+
+## Your data: volumes, backup and restore
+
+The database and the uploaded files live in two Docker volumes (`credit_db_data` and
+`credit_storage_data` in `backend/docker-compose.yml`; Docker shows them as `backend_credit_db_data`
+and `backend_credit_storage_data`):
+
+- `docker compose down` stops and removes the containers but **keeps the data**; `docker compose up -d` brings it back.
+- `docker compose down -v` **deletes the data** for good. Make a backup first.
+
+**`npm run backup`** (from `backend`) saves everything into `backups/<YYYY-MM-DD_HH-mm>/`
+(`BACKUP_DIR` in `.env`): the database (`db.dump`), every file of every bucket (`files/`) with its
+metadata (content type and who uploaded it, which decides who may open it), and `manifest.json`
+(date, database, last migration, counts). It only reads; the backend may keep running.
+
+**`npm run restore -- backups/<folder>`** puts a backup back. It shows what will be replaced and asks
+you to type `yes` (`--yes` skips the question). The database `DB_NAME` and every bucket in the
+backup are **replaced**: missing buckets are created, each bucket is emptied and filled from the
+backup. Then it compares the counts with the backup. Stop the backend first: the restore refuses
+to run while something answers on `PORT`. Afterwards run `npm run migrate` (the backup may be older
+than the code), then start the backend.
+
+Backups hold personal data (accounts, applications, uploaded files). `backups/` is in `.gitignore`:
+never commit a backup, and copy one only to private places.
+
+Take a backup before every migration: some migrations convert and then drop old columns (e.g. 016,
+the semester times). Each migration runs in one transaction and checks its row counts, but a
+backup is the way back.
+
+### The one-time switch to volumes
+
+Containers created before `docker-compose.yml` had named volumes keep their data in unnamed
+volumes, which a new container does not reuse. Do these steps once, in this order, from `backend`:
+
+1. With the **old** containers running: `npm run backup` (note the folder it prints).
+2. `git pull` (the new `docker-compose.yml`).
+3. `docker compose up -d`. The containers are recreated, with **empty** volumes.
+4. `npm run migrate`.
+5. `npm run restore -- backups/<folder>`.
+6. Check: start the backend and the frontend, log in with an existing account and open an uploaded file.
+
+### Copying the data to another computer
+
+1. On the first computer: `npm run backup`.
+2. Copy the backup folder (USB stick or a private cloud folder, **never Git**) into `backend/backups/` on the other computer.
+3. On the other computer, with its containers running and its backend stopped: `npm run restore -- backups/<folder>`, then `npm run migrate`.
 
 ## Demo logins
 
