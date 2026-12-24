@@ -4,7 +4,9 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "node --test tests/",
+    "test": "node --test \"tests/*.test.js\"",
+    "backup": "node scripts/backup.js",
+    "restore": "node scripts/restore.js",
     "security-check": "node scripts/securityCheck.js",
     "migrate": "node scripts/migrate.js",
     "reset:dev": "node scripts/resetDevData.js",
