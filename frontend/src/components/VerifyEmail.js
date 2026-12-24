@@ -1,8 +1,8 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import http from '../http';
 import { useTranslation } from 'react-i18next';
-import { getErrorMessage } from '../errorMessage';
+import { getErrorCode, getErrorMessage } from '../errorMessage';
 
 const VerifyEmail = () => {
     const { t } = useTranslation();
@@ -11,6 +11,7 @@ const VerifyEmail = () => {
     
     const [status, setStatus] = useState('loading');
     const [message, setMessage] = useState(t('verify_loading_message'));
+    const [expired, setExpired] = useState(false); // VERIFY_LINK_EXPIRED: offer a new link
 
     const hasAttempted = useRef(false);
 
@@ -25,6 +26,7 @@ const VerifyEmail = () => {
                 setMessage(t('verify_success_message'));
             } catch (err) {
                 setStatus('error');
+                setExpired(getErrorCode(err) === 'VERIFY_LINK_EXPIRED');
                 setMessage(getErrorMessage(err, t, 'verify_error_message'));
             }
         };
@@ -57,8 +59,12 @@ const VerifyEmail = () => {
 
                 {status === 'error' && (
                     <>
-                        <h2 style={{ color: 'var(--danger-accent)' }}>{t('verify_error_title')}</h2>
+                        <h2 style={{ color: 'var(--danger-accent)' }}>{t(expired ? 'verify_expired_title' : 'verify_error_title')}</h2>
                         <p style={{ color: 'var(--text-secondary)', marginBottom: '20px' }}>{message}</p>
+                        {/* A lost or expired link: a new one by email (the old link stops working) */}
+                        <p style={{ marginBottom: '20px' }}>
+                            {t('login_resend_prompt')} <Link to="/resend-verification" style={{ color: 'var(--link)', fontWeight: 'bold' }}>{t('login_resend_link')}</Link>
+                        </p>
                         <button 
                             onClick={() => navigate('/register')} 
                             style={{ padding: '10px 20px', backgroundColor: 'var(--grey)', color: 'var(--text-on-primary)', border: 'none', borderRadius: '5px', cursor: 'pointer', fontWeight: 'bold' }}

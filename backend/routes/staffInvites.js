@@ -606,6 +606,9 @@ router.post('/invites/:token/accept', async (req, res) => {
         const result = await inTransaction(async (client) => {
             const { invite, error } = await findInvite(client, req.params.token, { lock: true });
             if (error) return { error };
+            // The invited address (or the part before the @) may not be the password
+            const emailProblem = checkPassword(password, { email: invite.email });
+            if (emailProblem) return { validation: [{ field: 'password', ...emailProblem }] };
             // Reviewers and committee members get programme links (round 2 Group 2: committee too)
             const isReviewer = invite.role === 'reviewer' || invite.role === 'committee';
 
@@ -636,7 +639,7 @@ router.post('/invites/:token/accept', async (req, res) => {
             if (account) {
                 await client.query(
                     `UPDATE users SET password = $2, deactivated_at = NULL, is_verified = true,
-                        verification_token = NULL, reset_password_token = NULL, reset_password_expires = NULL
+                        verification_token = NULL, verification_expires = NULL, reset_password_token = NULL, reset_password_expires = NULL
                      WHERE id = $1`,
                     [account.id, hashedPassword]
                 );
@@ -670,6 +673,7 @@ router.post('/invites/:token/accept', async (req, res) => {
             await client.query('UPDATE staff_invites SET accepted_at = now(), accepted_user_id = $2 WHERE id = $1', [invite.id, userId]);
             return { reactivated: !!account, replaced, moved, role: invite.role, links: invite.programmes.length };
         });
+        if (result.validation) return sendValidationErrors(res, result.validation);
         if (result.error) {
             const [status, code, message, field] = result.error;
             return sendError(res, status, code, message, { field });

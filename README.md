@@ -40,7 +40,8 @@ Only one backend can use the port at a time: stop `node server.js` before `npm r
 ## Demo logins
 
 `npm run demo:seed` (re)creates the separate demo database and buckets; `npm run demo:start` starts the
-backend on them. Both refuse to run with `NODE_ENV=production`. Password for every account: `Demo1234!`
+backend on them. Both refuse to run with `NODE_ENV=production`. Password for every account: `Demo-Password-2026`
+(it follows the app's own password rule: at least 15 characters)
 
 | Role | Login |
 |---|---|
@@ -62,7 +63,8 @@ The demo logins only work while the **demo** backend runs (`npm run demo:start`)
 ## Development test accounts
 
 `npm run seed:dev` adds test data to the development database (refused with `NODE_ENV=production`).
-Password: `Test1234!`. Accounts that would clash with existing data (same email or Neptun code, or a
+Password: `Test-Password-2026` (at least 15 characters, like every new password). Test accounts made by an
+older `seed:dev` keep the password they had (`Test1234!`): login never checks the length. Accounts that would clash with existing data (same email or Neptun code, or a
 programme that already has a main reviewer) are skipped, and the test admin is only created when
 there is no active admin yet, so an existing database keeps its accounts.
 

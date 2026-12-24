@@ -308,14 +308,14 @@ const accountTemplates = {
         verifyAccount: {
             subject: 'Teendő: erősítse meg PTE-fiókját',
             heading: 'Üdvözöljük a PTE Kreditátviteli rendszerében!',
-            text: 'Kérjük, kattintson az alábbi gombra egyetemi e-mail-címe megerősítéséhez és fiókja aktiválásához.',
+            text: (_, __, { hours }) => `Kérjük, kattintson az alábbi gombra egyetemi e-mail-címe megerősítéséhez és fiókja aktiválásához. A link ${hours} óráig érvényes.`,
             button: 'Fiók megerősítése',
             footer: 'Ha a gomb nem működik, másolja be ezt a linket a böngészőjébe:',
         },
         resetPassword: {
             subject: 'PTE Kreditátvitel: jelszó visszaállítása',
             heading: 'Jelszó-visszaállítási kérelem',
-            text: 'Jelszó-visszaállítást kért PTE Kreditátviteli fiókjához. Új jelszó beállításához kattintson az alábbi gombra. A link 1 óráig érvényes.',
+            text: (_, __, { minutes }) => `Jelszó-visszaállítást kért PTE Kreditátviteli fiókjához. Új jelszó beállításához kattintson az alábbi gombra. A link ${minutes} percig érvényes.`,
             button: 'Jelszó visszaállítása',
             footer: 'Ha nem Ön kérte, hagyja figyelmen kívül ezt az e-mailt.',
         },
@@ -353,14 +353,14 @@ const accountTemplates = {
         verifyAccount: {
             subject: 'Action required: verify your PTE account',
             heading: 'Welcome to the PTE Credit Transfer System!',
-            text: 'Please click the button below to verify your university email address and activate your account.',
+            text: (_, __, { hours }) => `Please click the button below to verify your university email address and activate your account. This link is valid for ${hours} hours.`,
             button: 'Verify my account',
             footer: "If the button doesn't work, copy this link into your browser:",
         },
         resetPassword: {
             subject: 'PTE Credit Transfer: password reset',
             heading: 'Password reset request',
-            text: 'You asked to reset the password of your PTE Credit Transfer account. Click the button below to set a new password. This link is valid for 1 hour.',
+            text: (_, __, { minutes }) => `You asked to reset the password of your PTE Credit Transfer account. Click the button below to set a new password. This link is valid for ${minutes} minutes.`,
             button: 'Reset password',
             footer: 'If you did not ask for this, you can ignore this email.',
         },
@@ -397,14 +397,14 @@ const accountTemplates = {
         verifyAccount: {
             subject: 'Handlungsbedarf: Bestätigen Sie Ihr PTE-Konto',
             heading: 'Willkommen im PTE-Kreditübertragungssystem!',
-            text: 'Bitte klicken Sie auf die Schaltfläche unten, um Ihre Universitäts-E-Mail-Adresse zu bestätigen und Ihr Konto zu aktivieren.',
+            text: (_, __, { hours }) => `Bitte klicken Sie auf die Schaltfläche unten, um Ihre Universitäts-E-Mail-Adresse zu bestätigen und Ihr Konto zu aktivieren. Dieser Link ist ${hours} Stunden gültig.`,
             button: 'Konto bestätigen',
             footer: 'Falls die Schaltfläche nicht funktioniert, kopieren Sie diesen Link in Ihren Browser:',
         },
         resetPassword: {
             subject: 'PTE-Kreditübertragung: Passwort zurücksetzen',
             heading: 'Anfrage zum Zurücksetzen des Passworts',
-            text: 'Sie haben das Zurücksetzen des Passworts für Ihr PTE-Kreditübertragungskonto angefordert. Klicken Sie auf die Schaltfläche unten, um ein neues Passwort festzulegen. Dieser Link ist 1 Stunde gültig.',
+            text: (_, __, { minutes }) => `Sie haben das Zurücksetzen des Passworts für Ihr PTE-Kreditübertragungskonto angefordert. Klicken Sie auf die Schaltfläche unten, um ein neues Passwort festzulegen. Dieser Link ist ${minutes} Minuten gültig.`,
             button: 'Passwort zurücksetzen',
             footer: 'Falls Sie dies nicht angefordert haben, können Sie diese E-Mail ignorieren.',
         },
@@ -443,16 +443,17 @@ const accountTemplates = {
  * Builds an account email with its link button.
  * @param {'verifyAccount'|'resetPassword'|'reviewerInvite'|'committeeInvite'|'adminInvite'|'lateAccess'} type
  * @param {string} lang  falls back to Hungarian
- * @param {{ url: string, programme?: string }} data  programme: the programme's name (reviewer invite)
+ * @param {{ url: string, programme?: string, hours?: number, minutes?: number }} data  programme: the
+ *   programme's name (reviewer invite); hours / minutes: how long the verification / reset link works
  * @returns {{ subject: string, html: string }}
  */
-const buildAccountEmail = (type, lang, { url, programme = '', deadline = null }) => {
+const buildAccountEmail = (type, lang, { url, programme = '', deadline = null, hours = null, minutes = null }) => {
     const language = normalizeLanguage(lang);
     const words = accountTemplates[language][type];
     const link = escapeHtml(url);
     const color = type === 'resetPassword' ? C.red : C.brand;
     // lateAccess (admin round Group 5) shows its deadline in Budapest time, in the language
-    const text = typeof words.text === 'function' ? words.text(programme, deadline ? formatDeadline(deadline, language) : '') : words.text;
+    const text = typeof words.text === 'function' ? words.text(programme, deadline ? formatDeadline(deadline, language) : '', { hours, minutes }) : words.text;
     // The verification and invite emails show the link as text too; the reset email says what to do if unrequested
     const footer = type === 'resetPassword'
         ? `<p>${escapeHtml(words.footer)}</p>`

@@ -55,7 +55,7 @@ const ensureDevSemester = async () => {
 };
 
 // One password for every test account (development only)
-const DEV_PASSWORD = 'Test1234!';
+const DEV_PASSWORD = 'Test-Password-2026';
 const { EVIDENCE_BUCKET } = require('../config/buckets');
 
 // The courses come from backend/fixtures/demo-neptun.csv (admin round Group 4), imported like the admin's Neptun import

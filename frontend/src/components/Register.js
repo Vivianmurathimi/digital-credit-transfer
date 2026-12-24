@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import http from '../http';
 import { useTranslation } from 'react-i18next';
-import { getErrorCode, getErrorMessage } from '../errorMessage';
+import { getErrorCode, getErrorMessage, getFieldErrors } from '../errorMessage';
+import { MIN_PASSWORD_LENGTH, isPasswordValid, passwordErrorText } from '../passwordRules';
 import PasswordInput from './PasswordInput';
 import { programmeName } from '../programmeName';
 import { formatDateTime } from '../dates';
@@ -66,8 +67,10 @@ const Register = () => {
         clearAnswers();
         // Same check as the server, before sending (shown under the field)
         const neptunProblem = neptunError(neptun);
+        const passwordProblem = passwordErrorText(isPasswordValid(password, email), t);
         setFieldError('neptun', neptunProblem);
-        if (neptunProblem) return;
+        setFieldError('password', passwordProblem);
+        if (neptunProblem || passwordProblem) return;
 
         setBusy(true);
         try {
@@ -77,6 +80,9 @@ const Register = () => {
             const code = getErrorCode(err);
             if (code === 'ROSTER_NO_MATCH') { setNotFound(true); return; }
             if (code === 'ALREADY_REGISTERED') { setAlreadyRegistered(true); return; }
+            // The password rule from the server (e.g. a common password): under the field
+            const serverFields = getFieldErrors(err, t);
+            if (serverFields.password) { setFieldError('password', serverFields.password); return; }
             const message = getErrorMessage(err, t, 'register_error_default');
             const field = FIELD_FOR_CODE[code];
             if (field) setFieldError(field, message);
@@ -175,7 +181,15 @@ const Register = () => {
                         </div>
                         <div>
                             <label htmlFor="register-password" style={{ fontWeight: 'bold' }}>{t('register_password')}</label>
-                            <PasswordInput id="register-password" value={password} onChange={(e) => setPassword(e.target.value)} style={inputStyle(false)} placeholder={t('register_password_placeholder')} />
+                            <PasswordInput
+                                id="register-password" value={password}
+                                onChange={(e) => { setPassword(e.target.value); setFieldError('password', ''); }}
+                                invalid={!!fieldErrors.password} describedBy={fieldErrors.password ? 'register-password-error' : 'register-password-hint'}
+                                style={inputStyle(!!fieldErrors.password)} placeholder={t('register_password_placeholder')}
+                            />
+                            {fieldErrors.password
+                                ? <FieldError id="register-password-error" message={fieldErrors.password} />
+                                : <div id="register-password-hint" style={{ color: 'var(--text-muted)', fontSize: '12px', marginTop: '4px' }}>{t('password_rule_hint', { min: MIN_PASSWORD_LENGTH })}</div>}
                         </div>
 
                         <button type="submit" disabled={busy} style={{ padding: '12px', backgroundColor: 'var(--accent)', color: 'var(--text-on-primary)', border: 'none', borderRadius: '5px', cursor: busy ? 'wait' : 'pointer', fontWeight: 'bold', fontSize: '16px', marginTop: '10px' }}>

@@ -5,7 +5,7 @@ import http from '../http';
 import { getErrorMessage, getFieldErrors } from '../errorMessage';
 import PasswordInput from './PasswordInput';
 import { programmeName } from '../programmeName';
-import { MIN_PASSWORD_LENGTH, isPasswordLongEnough } from '../passwordRules';
+import { MIN_PASSWORD_LENGTH, isPasswordValid, passwordErrorText } from '../passwordRules';
 
 // The invite page (reviewer Group 2, admin round Group 2), opened from the invite email:
 // /invite/:token. The invited person sets their name and a password; the account becomes the
@@ -50,7 +50,7 @@ const AcceptInvite = () => {
         // Same checks as the server, before sending (shown under the fields)
         const checks = {
             name: invite.existingName || name.trim() ? '' : t('errors.MISSING_FIELDS'),
-            password: isPasswordLongEnough(password) ? '' : t('errors.PASSWORD_TOO_SHORT', { min: MIN_PASSWORD_LENGTH }),
+            password: passwordErrorText(isPasswordValid(password, invite.email), t),
             confirm: password === confirmPassword ? '' : t('reset_error_password_mismatch'),
         };
         setFieldErrors(checks);

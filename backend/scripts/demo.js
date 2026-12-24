@@ -15,7 +15,7 @@
  * To check it on a throwaway database and buckets instead (the real demo stays as it is):
  *   DEMO_DB_NAME=credit_demo_check DEMO_BUCKET_PREFIX=democheck- npm run demo:seed
  *
- * The demo data (every account's password: Demo1234!):
+ * The demo data (every account's password: Demo-Password-2026):
  *   - two programmes (Computer Science Engineering, Civil Engineering), each with a main reviewer and an
  *     extra reviewer: assisting in CS (sees CS), on standby in Civil (sees nothing)
  *   - a previous semester (ended) and the current one, with the PTE courses of both programmes
@@ -42,7 +42,7 @@ if (!/^[a-z][a-z0-9_]{0,62}$/.test(demoDbName)) stop(`DEMO_DB_NAME "${demoDbName
 if (!/^[a-z][a-z0-9-]{0,40}$/.test(bucketPrefix)) stop(`DEMO_BUCKET_PREFIX "${bucketPrefix}": lowercase letters, digits and - only, starting with a letter.`);
 
 const DEMO_ENV = { DB_NAME: demoDbName, MINIO_BUCKET: `${bucketPrefix}transcripts`, MINIO_ARCHIVE_BUCKET: `${bucketPrefix}archives` };
-const DEMO_PASSWORD = 'Demo1234!';
+const DEMO_PASSWORD = 'Demo-Password-2026';
 
 const command = process.argv[2];
 const devDatabase = process.env.DB_NAME;

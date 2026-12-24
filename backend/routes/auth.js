@@ -9,11 +9,25 @@ const sendEmail = require('../utils/sendEmail');
 const { normalizeLanguage, buildAccountEmail } = require('../utils/emailTemplates');
 const { checkEmailLink } = require('../utils/emailLink');
 const sendError = require('../utils/sendError');
+const { sendValidationErrors } = sendError;
+const { checkPassword } = require('../utils/passwordRules');
+const { newToken, hashToken, LINK_LIFETIMES } = require('../utils/tokens');
 const { FRONTEND_URL } = require('../config/urls');
 const { LIMITS, takeSlot, normalizeEmail, clientIp } = require('../utils/rateLimit');
+const { loginLockFor, recordLoginFailure, clearLoginFailures } = require('../utils/loginLock');
 const { NEPTUN_PATTERN, normalizeNeptun, normalizePersonName, checkPerson } = require('../utils/roster');
 const { isAllowedStudentEmail } = require('../utils/domains');
 const { periodFor } = require('../utils/applicationPeriod');
+
+// A real bcrypt hash at the same cost as every account (10), made once at startup. Login compares
+// against it when there is no usable account, so "no such email" takes as long as a wrong password.
+const DUMMY_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10);
+
+// The verification email with its link (the raw token; the database holds its hash)
+const sendVerificationEmail = async (lowerEmail, language, token) => {
+    const { subject, html } = buildAccountEmail('verifyAccount', language, { url: `${FRONTEND_URL}/verify/${token}`, hours: LINK_LIFETIMES.verifyHours });
+    await sendEmail({ email: lowerEmail, subject, html });
+};
 
 // --- REGISTER ROUTE ---
 
@@ -44,6 +58,9 @@ router.post('/register', async (req, res) => {
     if (![neptun_code, email, password].every((value) => typeof value === 'string' && value.trim())) {
         return sendError(res, 400, 'MISSING_FIELDS', 'All fields required');
     }
+    // The password rule (utils/passwordRules.js), before anything is looked up or hashed
+    const passwordProblem = checkPassword(password, { email });
+    if (passwordProblem) return sendValidationErrors(res, [{ field: 'password', ...passwordProblem }]);
 
     try {
         const lowerEmail = normalizeEmail(email);
@@ -79,15 +96,16 @@ router.post('/register', async (req, res) => {
 
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(password, salt);
-        const verificationToken = crypto.randomBytes(32).toString('hex');
+        // The email gets the token; the database only its hash, valid VERIFY_LINK_HOURS (utils/tokens.js)
+        const verificationToken = newToken();
 
         // is_verified starts as false (database default) until the email link is clicked. A "role",
         // name or programme in the request is never read; users.programme_id is no longer written.
         try {
             await pool.query(
-                `INSERT INTO users (name, email, password, role, verification_token, preferred_language, neptun_code)
-                 VALUES ($1, $2, $3, 'student', $4, $5, $6)`,
-                [roster[0].name, lowerEmail, hashedPassword, verificationToken, normalizeLanguage(language), neptunCode]
+                `INSERT INTO users (name, email, password, role, verification_token, verification_expires, preferred_language, neptun_code)
+                 VALUES ($1, $2, $3, 'student', $4, now() + make_interval(hours => $5), $6, $7)`,
+                [roster[0].name, lowerEmail, hashedPassword, hashToken(verificationToken), LINK_LIFETIMES.verifyHours, normalizeLanguage(language), neptunCode]
             );
         } catch (err) {
             // Two registrations at the same moment can both pass the checks above;
@@ -99,9 +117,7 @@ router.post('/register', async (req, res) => {
         }
 
         // The verification link, in the language chosen on the registration form
-        const verifyUrl = `${FRONTEND_URL}/verify/${verificationToken}`;
-        const { subject, html } = buildAccountEmail('verifyAccount', language, { url: verifyUrl });
-        await sendEmail({ email: lowerEmail, subject, html });
+        await sendVerificationEmail(lowerEmail, language, verificationToken);
 
         // The page shows who registered and for which programmes (from the roster; not editable)
         res.json({
@@ -201,12 +217,20 @@ router.get('/verify/:token', async (req, res) => {
     const { token } = req.params;
 
     try {
+        // Looked up by the token's hash (utils/tokens.js); the link works until verification_expires
+        const tokenHash = hashToken(token);
         const result = await pool.query(
-            'UPDATE users SET is_verified = true, verification_token = NULL WHERE verification_token = $1 RETURNING *',
-            [token]
+            `UPDATE users SET is_verified = true, verification_token = NULL, verification_expires = NULL
+             WHERE verification_token = $1 AND verification_expires > now() RETURNING id`,
+            [tokenHash]
         );
 
         if (result.rows.length === 0) {
+            // Only someone holding the link learns that it is old rather than wrong
+            const expired = await pool.query('SELECT 1 FROM users WHERE verification_token = $1', [tokenHash]);
+            if (expired.rows.length > 0) {
+                return sendError(res, 410, 'VERIFY_LINK_EXPIRED', 'This verification link has expired. Ask for a new one.');
+            }
             return sendError(res, 400, 'INVALID_VERIFY_LINK', 'Invalid or already used verification link');
         }
 
@@ -218,29 +242,42 @@ router.get('/verify/:token', async (req, res) => {
 });
 
 // --- LOGIN ROUTE ---
+// The order matters (utils/loginLock.js):
+// 1. A locked email or IP is refused before anything is looked up, even with the right password.
+// 2. No account, a deleted one and a wrong password all get the same 401 and the same bcrypt
+//    work (a dummy hash when there is no account), so the answer and its timing say nothing
+//    about which emails have accounts. Each one counts as a failure.
+// 3. Only after the right password: the failures are cleared, then "verify your email" and
+//    "deactivated", which are safe to tell to someone who knows the password.
 router.post('/login', async (req, res) => {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
-    // 🆕 Quick validation for login
-    if (!email || !password) {
+    if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
         return sendError(res, 400, 'MISSING_FIELDS', 'All fields required');
     }
+    const lowerEmail = normalizeEmail(email);
+    const ip = clientIp(req);
 
     try {
-        const result = await pool.query('SELECT * FROM users WHERE email=$1', [email.toLowerCase()]);
-        if (result.rows.length === 0) return sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid credentials');
+        const lock = await loginLockFor(lowerEmail, ip);
+        if (lock) {
+            return sendError(res, 429, 'LOGIN_LOCKED', 'Too many failed attempts. Try again later, or reset your password.', { params: { minutes: lock.minutes } });
+        }
 
-        const user = result.rows[0];
+        const user = (await pool.query('SELECT * FROM users WHERE email = $1', [lowerEmail])).rows[0];
         // A deleted account (fixes 1a) never logs in, whatever is typed
-        if (user.deleted_at) return sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid credentials');
+        const usable = user && !user.deleted_at;
+        const match = await bcrypt.compare(password, usable ? user.password : DUMMY_HASH);
+        if (!usable || !match) {
+            await recordLoginFailure(lowerEmail, ip);
+            return sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid credentials');
+        }
+        await clearLoginFailures(lowerEmail);
 
-        // 🆕 YOUR ADDITION: Block unverified users right here!
+        // Checked after the password (see above)
         if (!user.is_verified) {
             return sendError(res, 403, 'EMAIL_NOT_VERIFIED', 'Please verify your email first. Check your inbox!');
         }
-
-        const match = await bcrypt.compare(password, user.password);
-        if (!match) return sendError(res, 401, 'INVALID_CREDENTIALS', 'Invalid credentials');
 
         // A removed reviewer or deactivated admin keeps the account (their name stays on their
         // decisions) but can't log in. Checked after the password, so it tells nothing to someone
@@ -274,19 +311,20 @@ router.post('/refresh-token', verifyToken, (req, res) => {
 // --- FORGOT PASSWORD ROUTE ---
 const FORGOT_PASSWORD_MESSAGE = 'If that email exists, a reset link has been sent.';
 
-// Creates a reset link (valid 1 hour), saves it and emails it. Runs AFTER the reply has been sent.
+// Creates a reset link (valid RESET_LINK_MINUTES), saves its hash and emails it. Runs AFTER the
+// reply has been sent. A new link replaces any earlier one.
 const sendResetLink = async (lowerEmail) => {
-    const resetToken = crypto.randomBytes(32).toString('hex');
-    const resetExpires = Date.now() + 3600000; // 1 hour in milliseconds
+    const resetToken = newToken();
+    const resetExpires = Date.now() + LINK_LIFETIMES.resetMinutes * 60 * 1000; // milliseconds, like the column
 
     const updated = await pool.query(
         'UPDATE users SET reset_password_token = $1, reset_password_expires = $2 WHERE email = $3 RETURNING preferred_language',
-        [resetToken, resetExpires, lowerEmail]
+        [hashToken(resetToken), resetExpires, lowerEmail]
     );
 
     // In the account's saved language
     const resetUrl = `${FRONTEND_URL}/reset-password/${resetToken}`;
-    const { subject, html } = buildAccountEmail('resetPassword', updated.rows[0]?.preferred_language, { url: resetUrl });
+    const { subject, html } = buildAccountEmail('resetPassword', updated.rows[0]?.preferred_language, { url: resetUrl, minutes: LINK_LIFETIMES.resetMinutes });
     await sendEmail({ email: lowerEmail, subject, html });
 };
 
@@ -320,18 +358,63 @@ router.post('/forgot-password', async (req, res) => {
     }
 });
 
+// --- RESEND VERIFICATION ROUTE ---
+// A new verification link for an account that has not been verified (the first one was lost or
+// has expired). Works like forgot password: the same answer for every address, sent right after
+// the lookup, and the email goes out after the reply, so neither the answer nor its timing tells
+// whether the address has an account. The new link replaces the old one.
+const RESEND_VERIFICATION_MESSAGE = 'If that email belongs to an account that is not verified yet, a new verification link has been sent.';
+
+const resendVerificationLink = async (user) => {
+    const token = newToken();
+    await pool.query(
+        `UPDATE users SET verification_token = $2, verification_expires = now() + make_interval(hours => $3)
+         WHERE id = $1 AND is_verified = false`,
+        [user.id, hashToken(token), LINK_LIFETIMES.verifyHours]
+    );
+    await sendVerificationEmail(user.email, user.preferred_language, token);
+};
+
+router.post('/resend-verification', async (req, res) => {
+    const { email } = req.body || {};
+    if (typeof email !== 'string' || !email.trim()) return sendError(res, 400, 'MISSING_FIELDS', 'Email is required');
+    const lowerEmail = normalizeEmail(email);
+
+    try {
+        // Rate limits first, the same steps for every address (like forgot password)
+        const ipAllowed = await takeSlot('resend_verify_ip', clientIp(req), LIMITS.resendPerIp);
+        const emailAllowed = ipAllowed && await takeSlot('resend_verify_email', lowerEmail, LIMITS.resendPerEmail);
+
+        // Only an account that can still be verified: not verified, not deleted, not deactivated
+        const result = await pool.query(
+            `SELECT id, email, preferred_language FROM users
+             WHERE email = $1 AND is_verified = false AND deleted_at IS NULL AND deactivated_at IS NULL`,
+            [lowerEmail]
+        );
+
+        res.json({ success: true, message: RESEND_VERIFICATION_MESSAGE });
+
+        if (emailAllowed && result.rows.length > 0) {
+            resendVerificationLink(result.rows[0]).catch((err) => console.error('Resend verification (after reply) error:', err.message));
+        }
+    } catch (err) {
+        console.error('Resend verification error:', err.message);
+        sendError(res, 500, 'SERVER_ERROR', 'Server error');
+    }
+});
+
 // --- RESET PASSWORD ROUTE ---
 router.post('/reset-password/:token', async (req, res) => {
     const { token } = req.params;
-    const { newPassword } = req.body;
+    const { newPassword } = req.body || {};
 
-    if (!newPassword) return sendError(res, 400, 'MISSING_FIELDS', 'New password is required');
+    if (typeof newPassword !== 'string' || !newPassword) return sendError(res, 400, 'MISSING_FIELDS', 'New password is required');
 
     try {
-        // 1. Find user by token AND ensure the token hasn't expired
+        // 1. Find user by the token's hash (utils/tokens.js) AND ensure the link hasn't expired
         const result = await pool.query(
             'SELECT * FROM users WHERE reset_password_token = $1 AND reset_password_expires > $2',
-            [token, Date.now()]
+            [hashToken(token), Date.now()]
         );
 
         if (result.rows.length === 0) {
@@ -339,6 +422,9 @@ router.post('/reset-password/:token', async (req, res) => {
         }
 
         const user = result.rows[0];
+        // The password rule (utils/passwordRules.js); the account's own email may not be the password
+        const passwordProblem = checkPassword(newPassword, { email: user.email });
+        if (passwordProblem) return sendValidationErrors(res, [{ field: 'newPassword', ...passwordProblem }]);
 
         // 2. Hash the new password
         const salt = await bcrypt.genSalt(10);
@@ -349,6 +435,8 @@ router.post('/reset-password/:token', async (req, res) => {
             'UPDATE users SET password = $1, reset_password_token = NULL, reset_password_expires = NULL WHERE id = $2',
             [hashedPassword, user.id]
         );
+        // 4. "Forgot password" is the way out of a login lock: the email may log in at once
+        await clearLoginFailures(normalizeEmail(user.email));
 
         res.json({ success: true, message: "Password has been successfully reset! You may now log in." });
 

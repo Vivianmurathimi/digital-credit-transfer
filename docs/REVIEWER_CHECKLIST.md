@@ -13,7 +13,9 @@ npm run demo:start     # the backend on the demo database and buckets (stop the 
 ```
 In a second terminal: `cd frontend && npm start`, then open http://localhost:3000.
 
-All demo passwords: `Demo1234!`
+All demo passwords: `Demo-Password-2026`
+
+Login security (any time): 5 wrong passwords lock an email for 15 minutes ("Forgot password" unlocks it at once); a verification link works 24 hours and a reset link 30 minutes; "Didn't get the verification email? Resend" on the login page sends a new one.
 
 | Role | Login | Notes |
 |---|---|---|
@@ -49,7 +51,7 @@ As the admin, use **Staff access** on the admin dashboard (admin round Group 2):
 - [ ] **Invite without replace is refused:** email `new.reviewer@staff.example`, role Reviewer, programme Computer Science Engineering, language English, "Replace the current reviewer" not ticked. Expected: "This programme already has a reviewer".
 - [ ] **Invite with replace:** the same, with "Replace the current reviewer" ticked. The screen shows the link, the invite is listed as **Sent**, and the invite email arrives in Mailtrap.
 - [ ] **Before accepting,** Dr. Szabó can still log in and work.
-- [ ] **The accept page:** open the link. The page shows the programme. Check it in EN, HU and DE, and that a 7-character password is refused.
+- [ ] **The accept page:** open the link. The page shows the programme. Check it in EN, HU and DE, and that a 14-character password is refused (at least 15).
 - [ ] **Accept:** enter a name and a password.
   - Logging in as new.reviewer@staff.example shows the CS applications, including Csilla's needs-info application.
   - Dr. Szabó is logged out on her next click and can't log in again.
@@ -185,7 +187,7 @@ The demo's previous semester has Bence's approved CS101 (CS) and Eszter's CE101,
 - [ ] **The admin acting as** Dr. Szabó sees the same selector and the same read-only view.
 - [ ] **Changes are refused even without the UI** (from `backend`, with `npm run demo:start` running):
   ```
-  TOKEN=$(curl -s localhost:5050/api/login -H 'Content-Type: application/json' -d '{"email":"demo.reviewer.cs@staff.example","password":"Demo1234!"}' | node -pe "JSON.parse(require('fs').readFileSync(0)).token")
+  TOKEN=$(curl -s localhost:5050/api/login -H 'Content-Type: application/json' -d '{"email":"demo.reviewer.cs@staff.example","password":"Demo-Password-2026"}' | node -pe "JSON.parse(require('fs').readFileSync(0)).token")
   curl -s -X PUT localhost:5050/api/applications/12/status -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"status":"rejected","note":"x"}'
   ```
   The answer is `SEMESTER_ENDED` (409). Use the id `demo:seed` printed for "approved, grade 5, previous semester".

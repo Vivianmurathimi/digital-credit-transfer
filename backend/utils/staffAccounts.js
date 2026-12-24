@@ -125,7 +125,7 @@ const deleteAccount = async (client, { userId, actorId }) => {
     if (await hasHistory(client, userId)) {
         await client.query(
             `UPDATE users SET deleted_at = now(), deactivated_at = COALESCE(deactivated_at, now()), email = $2,
-                 password = '!', verification_token = NULL, reset_password_token = NULL, reset_password_expires = NULL
+                 password = '!', verification_token = NULL, verification_expires = NULL, reset_password_token = NULL, reset_password_expires = NULL
              WHERE id = $1`,
             [userId, deletedEmail(userId)]
         );

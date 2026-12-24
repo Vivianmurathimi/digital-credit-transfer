@@ -1,4 +1,3 @@
-const crypto = require('crypto');
 const sendEmail = require('./sendEmail');
 const { buildAccountEmail, normalizeLanguage, staffRoleLabels } = require('./emailTemplates');
 const { FRONTEND_URL } = require('../config/urls');
@@ -14,8 +13,8 @@ const INVITE_ROLES = ['reviewer', 'committee', 'superadmin'];
 const MAX_EMAIL_LENGTH = 100; // users.email
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const newToken = () => crypto.randomBytes(32).toString('hex');
-const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
+// The token and its hash, shared with the verification and reset links (utils/tokens.js)
+const { newToken, hashToken } = require('./tokens');
 const inviteLink = (token) => `${FRONTEND_URL}/invite/${token}`;
 
 // The status is never stored: worked out from the timestamps when read (no job needed for "expired")

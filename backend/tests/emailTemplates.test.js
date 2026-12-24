@@ -8,7 +8,7 @@ require('dotenv').config();
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { buildEmail, buildRosterEmail, buildReviewerEmail, buildReviewerSummaryEmail, buildAdminEmail, buildCommitteeEmail, buildCommitteeSummaryEmail, gradeLabel } = require('../utils/emailTemplates');
+const { buildEmail, buildAccountEmail, buildRosterEmail, buildReviewerEmail, buildReviewerSummaryEmail, buildAdminEmail, buildCommitteeEmail, buildCommitteeSummaryEmail, gradeLabel } = require('../utils/emailTemplates');
 
 const LANGUAGES = ['hu', 'en', 'de'];
 
@@ -149,4 +149,18 @@ test('the roster emails (user management Group 1): email changed, access approve
     }
     assert.equal(texts.size, 4 * LANGUAGES.length - LANGUAGES.length, 'each email has its own subject in each language (approved open and closed share one)');
     assert.equal(buildRosterEmail('emailChanged', 'fr', { name: 'A', email: 'a@b.example' }).subject, buildRosterEmail('emailChanged', 'hu', { name: 'A', email: 'a@b.example' }).subject, 'unknown language: Hungarian');
+});
+
+test('the verification and reset emails say how long their link works (from .env), in every language', () => {
+    const words = { hu: ['24 óráig', '30 percig'], en: ['24 hours', '30 minutes'], de: ['24 Stunden', '30 Minuten'] };
+    for (const lang of LANGUAGES) {
+        const verify = buildAccountEmail('verifyAccount', lang, { url: 'http://localhost:3000/verify/abc', hours: 24 });
+        const reset = buildAccountEmail('resetPassword', lang, { url: 'http://localhost:3000/reset-password/abc', minutes: 30 });
+        assert.ok(verify.html.includes(words[lang][0]), `${lang}: verification hours`);
+        assert.ok(reset.html.includes(words[lang][1]), `${lang}: reset minutes`);
+        assert.ok(!/\b1 (hour|óráig|Stunde)\b/.test(reset.html), `${lang}: no fixed 1 hour left`);
+        assert.ok(verify.html.includes('/verify/abc') && reset.html.includes('/reset-password/abc'), `${lang}: the link`);
+    }
+    // Other numbers from .env come through as they are
+    assert.ok(buildAccountEmail('resetPassword', 'en', { url: 'x', minutes: 45 }).html.includes('45 minutes'));
 });

@@ -21,7 +21,7 @@ export const SESSION_END_CODES = ['NO_TOKEN', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 
 // Pages anyone can open, logged in or not. Links from emails (verify, reset, email link)
 // must keep working even with an old session in the browser. Kept in this one place
 // so a page added later is not forgotten (the session keeper reads it).
-export const PUBLIC_PAGES = ['/login', '/register', '/forgot-password', '/reset-password/', '/verify/', '/email-link/', '/invite/'];
+export const PUBLIC_PAGES = ['/login', '/register', '/forgot-password', '/resend-verification', '/reset-password/', '/verify/', '/email-link/', '/invite/'];
 
 export const isPublicPage = (pathname) =>
     PUBLIC_PAGES.some((page) => (page.endsWith('/') ? pathname.startsWith(page) : pathname === page));
