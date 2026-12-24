@@ -3,7 +3,7 @@ const pool = require('../db');
 const { JWT_SECRET } = require('../config/jwt');
 
 // Limits for the public routes that send email or reach the admin (forgot password, register,
-// request access).
+// request access, resend verification).
 // Counts live in PostgreSQL, so they survive a server restart and are shared by
 // every backend process. Any future public route that sends email (e.g. "resend
 // verification") must use takeSlot as well.
@@ -24,6 +24,9 @@ const LIMITS = {
     registerPerIp: readLimit('RATE_LIMIT_REGISTER_PER_IP', 30),
     // The logged-out request for access (user management Group 1)
     accessRequestPerIp: readLimit('RATE_LIMIT_ACCESS_REQUEST_PER_IP', 30),
+    // A new verification link (POST /resend-verification), like forgot password
+    resendPerEmail: readLimit('RATE_LIMIT_RESEND_PER_EMAIL', 3),
+    resendPerIp: readLimit('RATE_LIMIT_RESEND_PER_IP', 30),
     // Login (utils/loginLock.js): this many wrong passwords for one email lock it for
     // LOGIN_LOCK_MINUTES; one IP may fail RATE_LIMIT_LOGIN_PER_IP times in that many minutes
     loginMaxFailures: readLimit('LOGIN_MAX_FAILURES', 5),

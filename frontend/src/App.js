@@ -7,6 +7,7 @@ import Dashboard from './components/Dashboard';
 import Register from './components/Register';
 import RequestAccess from './components/RequestAccess';
 import VerifyEmail from './components/VerifyEmail';
+import ResendVerification from './components/ResendVerification';
 import ForgotPassword from './components/ForgotPassword';
 import ResetPassword from './components/ResetPassword';
 import LanguageSwitcher from './components/LanguageSwitcher'; // 🆕 Import the flag UI
@@ -47,6 +48,8 @@ return (
             <Route path="/admin/*" element={<RequireAuth><Dashboard /></RequireAuth>} />
             <Route path="/verify/:token" element={<VerifyEmail />} />
             <Route path="/forgot-password" element={<ForgotPassword />} />
+            {/* A new verification link (lost or expired); public, like forgot password */}
+            <Route path="/resend-verification" element={<ResendVerification />} />
             <Route path="/reset-password/:token" element={<ResetPassword />} />
             <Route path="/email-link/:token" element={<EmailLink />} />
             <Route path="/invite/:token" element={<AcceptInvite />} />

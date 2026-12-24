@@ -89,6 +89,10 @@ const Login = () => {
             <div style={{ textAlign: 'center', marginTop: '-10px', marginBottom: '10px' }}>
                 <a href="/forgot-password" style={{ fontSize: '13px', color: 'var(--link)', textDecoration: 'none' }}>{t('login_forgot_password')}</a>
             </div>
+            {/* The verification email was lost or its link expired */}
+            <p style={{ textAlign: 'center', margin: '0 0 10px', fontSize: '13px' }}>
+                {t('login_resend_prompt')} <a href="/resend-verification" style={{ color: 'var(--link)' }}>{t('login_resend_link')}</a>
+            </p>
             {/* Not on the student list yet (user management Group 1) */}
             <p style={{ textAlign: 'center', margin: '0 0 10px', fontSize: '13px' }}>
                 {t('register_not_on_list')} <a href="/request-access" style={{ color: 'var(--link)' }}>{t('register_request_access')}</a>

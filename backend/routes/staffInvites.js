@@ -639,7 +639,7 @@ router.post('/invites/:token/accept', async (req, res) => {
             if (account) {
                 await client.query(
                     `UPDATE users SET password = $2, deactivated_at = NULL, is_verified = true,
-                        verification_token = NULL, reset_password_token = NULL, reset_password_expires = NULL
+                        verification_token = NULL, verification_expires = NULL, reset_password_token = NULL, reset_password_expires = NULL
                      WHERE id = $1`,
                     [account.id, hashedPassword]
                 );
