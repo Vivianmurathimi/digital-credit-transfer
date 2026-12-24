@@ -15,6 +15,8 @@ In a second terminal: `cd frontend && npm start`, then open http://localhost:300
 
 All demo passwords: `Demo-Password-2026`
 
+Login security (any time): 5 wrong passwords lock an email for 15 minutes ("Forgot password" unlocks it at once); a verification link works 24 hours and a reset link 30 minutes; "Didn't get the verification email? Resend" on the login page sends a new one.
+
 | Role | Login | Notes |
 |---|---|---|
 | Superadmin | demo.admin@staff.example | |

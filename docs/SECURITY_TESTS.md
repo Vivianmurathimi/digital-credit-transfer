@@ -57,7 +57,8 @@ The script prints `PASS`, `FAIL` or `SKIP` per check and a total in the form `pa
 ### Safety rules built into the script
 
 - **Changes no data and sends no emails.** Every request is either read-only or one the server must refuse *before* it saves anything. The one exception is the rate-limit checks (section 8), which add rows to `rate_limit_hits`. The script deletes exactly those rows at the end, even after a crash: this computer's IP and its own test addresses, from the start of the run. Otherwise this computer would stay rate-limited for an hour. Other requests:
-  - forgot password uses an address that does not exist (except once in section 6b, for a temporary student with an `@security-check.invalid` address)
+  - forgot password uses an address that does not exist, except in sections 6b and 6c, for temporary students with `@security-check.invalid` addresses (the reset email goes to the local mail catcher)
+  - resend verification (section 6c) sends one verification email, also to such a temporary student
   - login attempts use wrong passwords, except for the temporary students of section 6b and the staff accounts the script creates itself; all of them are removed at the end
   - login failures and locks (section 6b) are cleared at the start of a run for the test addresses, student A and this computer's IP, and every login failure or lock the run caused is deleted at the end, so a second run straight after, or a real login, is never locked by it
 - **Destructive checks are guarded.** "Student A deletes B's file" and the submit checks would really delete or save something if a check were broken. They only run after the read-only check "A opens B's file" has passed; otherwise they are skipped. In addition, every submit check attaches B's file, so even a broken course check would still be stopped by the file check and nothing could be saved.
@@ -365,6 +366,12 @@ Also checked in round 2: an application period overlapping another semester's (`
 | | | Forgot password while locked; reset; log in | `200` each; the reset unlocks at once |
 | | | Locked again, then the lock row is moved back by the lock time; a wrong password; the right one | one lock row (failures cleared); a normal `401`, not a new lock; `200` |
 | | | Unverified account: a wrong password; the right one | `401 INVALID_CREDENTIALS` (says nothing about the account); `403 EMAIL_NOT_VERIFIED` |
+| 6c | **Email links** (migration 033) | Forgot password for a temporary student; the stored reset token | only a SHA-256 hash (64 hex), valid `RESET_LINK_MINUTES` (30); the hash itself is not a working link (`400 INVALID_RESET_LINK`) |
+| | | An expired reset link | `400 INVALID_RESET_LINK`; the password is unchanged |
+| | | An expired verification link; a wrong one; the stored hash used as a link | `410 VERIFY_LINK_EXPIRED` (nothing verified); `400 INVALID_VERIFY_LINK`; `400 INVALID_VERIFY_LINK` |
+| | | Resend verification for an unverified account (upper case, spaces), an unknown address and a verified account; an email that is not text | the same `200` answer for all three; `400 MISSING_FIELDS` |
+| | | After the resend | only the unverified account has a new hash, valid `VERIFY_LINK_HOURS` (24); the old link gives `400`; the verified account has no link |
+| | | A valid link (hash stored, as the server makes it); the same link again; log in | `200`, token and expiry cleared; `400 INVALID_VERIFY_LINK`; `200` |
 | 7 | **CORS** | The frontend address is allowed | `Access-Control-Allow-Origin` set |
 | | | Download file names are readable | `Content-Disposition` exposed |
 | | | A foreign website gets no CORS headers, and no server error | no CORS headers |
@@ -373,7 +380,7 @@ Also checked in round 2: an application period overlapping another semester's (`
 | | | Forgot password: this computer's IP over 30 requests | same `200` reply; counting stops at 30 |
 | | | Register: this computer's IP over 30 attempts (empty forms, nothing created) | `429 TOO_MANY_REQUESTS` |
 
-**Forgot password, real address:** the script does not call this with a real address, because that would send an email. Reading the code (`backend/routes/auth.js`, forgot-password route) confirms that both cases send the same reply (`200`, same text) at the same point, straight after the database lookup.
+**Forgot password, real address:** the script does not call this with a real person's address, because that would send an email (sections 6b and 6c use temporary students with `@security-check.invalid` addresses). Reading the code (`backend/routes/auth.js`, forgot-password route) confirms that both cases send the same reply (`200`, same text) at the same point, straight after the database lookup.
 
 **Forgot password timing** was measured separately with a test student in the Mailtrap sandbox (6 requests per set, the first discarded, average of the other 5):
 
@@ -389,6 +396,7 @@ With rate limiting, the 6 requests for the real address led to only 3 email atte
 
 | Date | Server | Result |
 |---|---|---|
+| 2026-12-24 | throwaway copy with migration 033 after `seed:dev`, the application period moved forward; hashed and expiring email links, resend verification (section 6c) | **1240 passed, 0 failed, 2 skipped** (1242 checks), twice in a row; the same two skips. Temporary students removed. Migration 033 also tried on a copy with an unverified student: its old link's token hashed in SQL equals the Node hash, so links already emailed keep working |
 | 2026-12-12 | throwaway copy after `seed:dev`, the application period reopened; the password rule and the login lock (section 6b) | **1222 passed, 0 failed, 2 skipped** (1224 checks), twice in a row; the same two skips. Temporary students removed, no login failures or locks left |
 | 2026-11-25 | throwaway copy with migration 031, daily summary switches (section 4ah) | **1101 passed, 0 failed, 2 skipped** (1103 checks); the same two skips. Temporary people and programme removed |
 | 2026-11-24 | throwaway copy with migration 030, universities removed (section 4ag); also every migration 001–030, `seed:dev` and `demo:seed` (`DEMO_DB_NAME`) on empty databases | **1082 passed, 0 failed, 2 skipped** (1084 checks); the same two skips. Throwaway databases and buckets removed |
@@ -561,6 +569,8 @@ It can't judge whether a translation is good: every new or changed HU and DE tex
 | Forgot password, per address | 3 (`RATE_LIMIT_FORGOT_PER_EMAIL`) | Same `200` reply, no email |
 | Forgot password, per IP | 30 (`RATE_LIMIT_FORGOT_PER_IP`) | Same `200` reply, no email |
 | Register, per IP (failed attempts count too) | 30 (`RATE_LIMIT_REGISTER_PER_IP`) | `429 TOO_MANY_REQUESTS`, no account created |
+| Resend verification, per address | 3 (`RATE_LIMIT_RESEND_PER_EMAIL`) | Same `200` reply, no email |
+| Resend verification, per IP | 30 (`RATE_LIMIT_RESEND_PER_IP`) | Same `200` reply, no email |
 
 How it works:
 - **Every request counts for its address**, whether or not an account exists. Known and unknown addresses go through the same steps before the reply, so neither the answer nor its timing reveals an account.
@@ -572,6 +582,18 @@ How it works:
 - **Behind a reverse proxy**, set `TRUST_PROXY` to the number of proxies (e.g. `1`), never `true`. Express then uses the address the proxy added and ignores anything a client wrote into `X-Forwarded-For`. The server refuses to start with `true` or any other non-number.
 - **Any future public route that sends email** (e.g. "resend verification") must use the same limiter (`takeSlot` in `backend/utils/rateLimit.js`).
 - **Keep the limits the same for the server and the script.** The script reads the limits from `backend/.env`; if the server runs with different values, section 8 will fail.
+
+## Email links (`backend/utils/tokens.js`, migration 033)
+
+| Link | Valid for | Stored |
+|---|---|---|
+| Password reset | 30 minutes (`RESET_LINK_MINUTES`) | SHA-256 hash of the token; cleared when used |
+| Email verification | 24 hours (`VERIFY_LINK_HOURS`); expired: `410 VERIFY_LINK_EXPIRED` with "Resend" | SHA-256 hash of the token; cleared when used |
+| Staff invite | 7 days | SHA-256 hash of the token (since reviewer Group 2) |
+
+- **The email holds the raw token, the database only its hash**, so a copy of the database (a backup, a leaked dump) holds no working link. Every lookup hashes the token from the link first.
+- **The emails say how long their link works**, from the same settings, in HU, EN and DE.
+- **Resend verification** (`POST /api/resend-verification`, page `/resend-verification`, linked from the login page and an expired link) works like forgot password: the same answer for every address, sent right after the lookup; the email goes out afterwards and only to an account that is not verified, deleted or deactivated. The new link replaces the old one.
 
 ## Login lock (`backend/utils/loginLock.js`)
 
@@ -797,6 +819,8 @@ The highlighter's rules are tested in Node (`frontend/src/highlighter.js`), with
 - **Someone can use up another person's reset emails.** Sending 3 forgot-password requests for a classmate's address blocks reset emails to that address for up to one hour. This is the unavoidable trade-off of a per-address limit; the block always ends after an hour.
 - **Shared IPs.** A whole campus can share one IP (eduroam, computer labs). That is why the per-IP limits are generous (30 per hour; 100 failed logins per 15 minutes); they can be changed in `.env`.
 - **The password rule follows NIST SP 800-63B-4**: at least 15 characters for a password that is the only login factor, at least 64 characters allowed (here at most 64 characters and 72 bytes, bcrypt's limit), no composition rules ("a digit and a symbol"), and a check against common passwords and the user's own email. The common-password list is short and built in, not a full breached-password service; `PASSWORD_BLOCKED_WORDS` in `.env` adds words of this deployment (e.g. the university's short name). Existing accounts keep their passwords: the rule applies when a password is set, never at login.
+- **Verification links emailed before migration 033** got 24 hours from the moment the migration ran (not from when they were sent); open reset links were cleared and are requested again with "Forgot password".
+- **An expired verification link tells its holder that it expired** (`410`) rather than that it is wrong (`400`). Only someone who has the link learns this, and it says nothing about other accounts.
 - **Someone can lock another person's login for 15 minutes** by typing 5 wrong passwords for their email. This is the trade-off of a per-email lock; the owner can still reset their password at once (forgot password is never locked), and the lock always ends after 15 minutes.
 - ~~Forgot password timing~~ **(fixed 2026-10-28).** A real address used to take about 1.9 s longer than an unknown one, because the email was sent before replying. The reply now comes straight after the lookup in both cases (see section 1).
 - **Older evidence files without an owner tag.** A few files uploaded before ownership tagging can be opened by reviewers and the superadmin, but not by the student who uploaded them. No other student can open them either.

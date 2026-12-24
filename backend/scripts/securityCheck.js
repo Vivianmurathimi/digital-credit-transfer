@@ -11,9 +11,9 @@
  * everything back. Section 4f (reviewer access) adds temporary applications, invites and reviewer
  * accounts, deactivates the test reviewer for a moment, and puts everything back; its few invite
  * emails go only to @security-check.invalid addresses (caught by Mailtrap). Section 4h (decisions)
- * uses a temporary student with such an address, so its decision emails reach nobody real. Section 6b
- * (password rule and login lock) uses two temporary students with such addresses (one reset email
- * goes to one of them) and removes them; its login failures and locks are deleted at the end and,
+ * uses a temporary student with such an address, so its decision emails reach nobody real. Sections
+ * 6b and 6c (password rule, login lock, email links) use three temporary students with such addresses
+ * (two reset emails and one verification email go to them) and remove them; its login failures and locks are deleted at the end and,
  * from an earlier run, at the start. Otherwise
  * the check changes no data and sends no emails. The only exception: the rate-limit
  * checks add rows to rate_limit_hits, and the script deletes exactly those rows at the end
@@ -43,6 +43,7 @@ const { getApplicationTermData } = require('../utils/getTermData');
 const { LIMITS, hashKey, normalizeEmail } = require('../utils/rateLimit');
 const { LOGIN_BUCKETS } = require('../utils/loginLock');
 const { MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH } = require('../utils/passwordRules');
+const { hashToken, LINK_LIFETIMES } = require('../utils/tokens');
 
 const BASE = (process.env.SECURITY_CHECK_URL || `http://localhost:${process.env.PORT || 5050}`).replace(/\/+$/, '');
 const API = `${BASE}/api`;
@@ -4398,9 +4399,10 @@ const run = async () => {
         const locked = await temp(`lock-${stamp}`, true);
         const unverified = await temp(`unverified-${stamp}`, false);
         const login = (email, password) => call('POST', 'login', { json: { email, password } });
-        const resetLink = async (user) => {
+        // A reset link as the server makes it: the database holds the hash, the link the raw token
+        const resetLink = async (user, minutesLeft = LINK_LIFETIMES.resetMinutes) => {
             const token = `security-check-${stamp}-${user.id}-${Math.random().toString(36).slice(2)}`;
-            await pool.query('UPDATE users SET reset_password_token = $2, reset_password_expires = $3 WHERE id = $1', [user.id, token, Date.now() + 60 * 60 * 1000]);
+            await pool.query('UPDATE users SET reset_password_token = $2, reset_password_expires = $3 WHERE id = $1', [user.id, hashToken(token), Date.now() + minutesLeft * 60 * 1000]);
             return token;
         };
 
@@ -4461,8 +4463,70 @@ const run = async () => {
         await expect('Unverified account, wrong password: the generic 401', login(unverified.email, 'not the password at all'), 401, 'INVALID_CREDENTIALS');
         await expect('Unverified account, right password: verify your email', login(unverified.email, goodPassword), 403, 'EMAIL_NOT_VERIFIED');
 
+        // Section 6c: the email links (migration 033). Only a hash of each token is stored, links expire.
+        section('6c. Email links: hashed tokens, expiry, resend verification');
+        const raw = await pool.query('SELECT reset_password_token, reset_password_expires FROM users WHERE id = $1', [locked.id]);
+        report(raw.rows[0].reset_password_token === null, 'A used reset link is cleared', String(raw.rows[0].reset_password_token));
+        // The forgot-password request above stored a link: only its hash, valid RESET_LINK_MINUTES
+        const forgotUser = await temp(`forgot-${stamp}`, true);
+        const before = Date.now();
+        await call('POST', 'forgot-password', { json: { email: forgotUser.email } });
+        let stored = null;
+        for (let i = 0; i < 30 && !stored?.reset_password_token; i += 1) {
+            stored = (await pool.query('SELECT reset_password_token, reset_password_expires FROM users WHERE id = $1', [forgotUser.id])).rows[0];
+            if (!stored.reset_password_token) await new Promise((r) => setTimeout(r, 100));
+        }
+        const lifetime = Number(stored?.reset_password_expires) - before;
+        report(/^[0-9a-f]{64}$/.test(stored?.reset_password_token || '')
+            && lifetime > (LINK_LIFETIMES.resetMinutes - 1) * 60000 && lifetime <= (LINK_LIFETIMES.resetMinutes + 1) * 60000,
+        `Forgot password stores only a SHA-256 hash, valid ${LINK_LIFETIMES.resetMinutes} minutes`, `${Math.round(lifetime / 60000)} min`);
+        await expect('The stored hash itself is not a working reset link', call('POST', `reset-password/${stored?.reset_password_token}`, { json: { newPassword: 'a hash is not the link' } }), 400, 'INVALID_RESET_LINK');
+        const expiredReset = await resetLink(forgotUser, -1);
+        await expect('An expired reset link is refused', call('POST', `reset-password/${expiredReset}`, { json: { newPassword: 'too late for this link' } }), 400, 'INVALID_RESET_LINK');
+        report((await pool.query('SELECT password FROM users WHERE id = $1', [forgotUser.id])).rows[0].password === hash, 'The refused resets changed nothing');
+
+        // Verification links: the hash is stored; a link works until verification_expires
+        const verifyLink = async (user, hoursLeft) => {
+            const token = `security-check-verify-${stamp}-${user.id}-${Math.random().toString(36).slice(2)}`;
+            await pool.query('UPDATE users SET verification_token = $2, verification_expires = now() + make_interval(secs => $3) WHERE id = $1', [user.id, hashToken(token), hoursLeft * 3600]);
+            return token;
+        };
+        const verifyState = async (user) => (await pool.query('SELECT is_verified, verification_token, verification_expires FROM users WHERE id = $1', [user.id])).rows[0];
+        const expiredVerify = await verifyLink(unverified, -1);
+        await expect('An expired verification link', call('GET', `verify/${expiredVerify}`), 410, 'VERIFY_LINK_EXPIRED');
+        report((await verifyState(unverified)).is_verified === false, '... verifies nothing');
+        await expect('A wrong verification link', call('GET', 'verify/not-a-real-link'), 400, 'INVALID_VERIFY_LINK');
+        await expect('The stored hash itself is not a working verification link', call('GET', `verify/${hashToken(expiredVerify)}`), 400, 'INVALID_VERIFY_LINK');
+
+        // Resend: the same answer for an unverified account, an unknown address and a verified account;
+        // only the unverified account gets a new link, which replaces the old one
+        const resend = (email) => call('POST', 'resend-verification', { json: { email } });
+        const oldState = await verifyState(unverified);
+        const answers = [await resend(` ${unverified.email.toUpperCase()} `), await resend(testEmail(`nobody-resend-${stamp}`)), await resend(locked.email)];
+        report(answers.every((r) => r.status === 200 && r.body?.success === true && r.body?.message === answers[0].body?.message),
+            'Resend verification: the same answer for an unverified, an unknown and a verified address', answers.map((r) => r.status).join(','));
+        await expect('Resend with an email that is not text', call('POST', 'resend-verification', { json: { email: 42 } }), 400, 'MISSING_FIELDS');
+        let newState = oldState;
+        for (let i = 0; i < 30 && newState.verification_token === oldState.verification_token; i += 1) {
+            await new Promise((r) => setTimeout(r, 100));
+            newState = await verifyState(unverified);
+        }
+        const hoursLeft = (new Date(newState.verification_expires) - Date.now()) / 3600000;
+        report(newState.verification_token !== oldState.verification_token && /^[0-9a-f]{64}$/.test(newState.verification_token || '')
+            && hoursLeft > LINK_LIFETIMES.verifyHours - 0.1 && hoursLeft <= LINK_LIFETIMES.verifyHours,
+        `The unverified account got a new link (hash only, valid ${LINK_LIFETIMES.verifyHours} hours)`, `${hoursLeft.toFixed(2)} h`);
+        await expect('The old link stops working after a resend', call('GET', `verify/${expiredVerify}`), 400, 'INVALID_VERIFY_LINK');
+        report((await verifyState(locked)).verification_token === null, 'A verified account gets no link');
+        // The new link itself is only in the email; a link made the same way (hash stored) verifies once
+        const working = await verifyLink(unverified, LINK_LIFETIMES.verifyHours);
+        await expect('A valid verification link verifies the account', call('GET', `verify/${working}`), 200);
+        const done = await verifyState(unverified);
+        report(done.is_verified === true && done.verification_token === null && done.verification_expires === null, '... and clears the token and its expiry');
+        await expect('The same link a second time', call('GET', `verify/${working}`), 400, 'INVALID_VERIFY_LINK');
+        await expect('Now verified: the right password logs in', login(unverified.email, goodPassword), 200);
+
         const removed = await removeTestStudents();
-        console.log(`(removed the ${removed} temporary student(s) of the password and lock checks)`);
+        console.log(`(removed the ${removed} temporary student(s) of the password, lock and email-link checks)`);
     }
 
     section('7. CORS');
