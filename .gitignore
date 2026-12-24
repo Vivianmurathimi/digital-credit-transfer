@@ -8,5 +8,9 @@ node_modules/
 npm-debug.log*
 .DS_Store
 
-# Database backups (README: "Before a migration")
+# Database dumps made by hand (README: "Your data: volumes, backup and restore")
 *.dump
+
+# Backups from npm run backup (BACKUP_DIR, default backend/backups): they hold personal data
+# (accounts, applications, uploaded files) and must never be committed
+backups/
