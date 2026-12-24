@@ -9,6 +9,9 @@ services:
       POSTGRES_DB: credit_db
     ports:
       - "5432:5432"
+    # Named volume: "docker compose down" keeps the data; only "docker compose down -v" deletes it
+    volumes:
+      - credit_db_data:/var/lib/postgresql/data
 
   storage:
     image: minio/minio
@@ -21,6 +24,8 @@ services:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     command: server /data --console-address ":9001"
+    volumes:
+      - credit_storage_data:/data
 
   mailpit:
     image: axllent/mailpit
@@ -32,3 +37,8 @@ services:
     environment:
       MP_SMTP_AUTH_ACCEPT_ANY: 1
       MP_SMTP_AUTH_ALLOW_INSECURE: 1
+
+# The data of the database and the file storage (Mailpit keeps nothing: its emails are for testing)
+volumes:
+  credit_db_data:
+  credit_storage_data:
