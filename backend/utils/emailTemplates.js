@@ -3,6 +3,7 @@
 
 const { FRONTEND_URL } = require('../config/urls');
 const { BRAND_COLORS: C } = require('./brandColors');
+const { institutionName, institutionArticleHu } = require('../config/institution');
 
 const SUPPORTED_LANGUAGES = ['hu', 'en', 'de'];
 const DEFAULT_LANGUAGE = 'hu';
@@ -67,9 +68,9 @@ const gradeLabel = (grade, language) => {
 };
 
 const common = {
-    hu: { greeting: (name) => `Kedves ${name}!`, button: 'Irányítópult megnyitása', linkNote: 'Biztonsági okokból ez a link 10 percig érvényes. Ezután jelentkezzen be a szokásos módon.', noteTitle: 'A bíráló üzenete:', reasonTitle: 'Indoklás:', gradeTitle: 'Végső jegy:', committeeTitle: 'A bizottság döntése:', signature: 'PTE Kreditátvitel' },
-    en: { greeting: (name) => `Dear ${name},`, button: 'Open my dashboard', linkNote: 'For your security, this link is valid for 10 minutes. After that, please log in as usual.', noteTitle: "Reviewer's message:", reasonTitle: 'Reason:', gradeTitle: 'Final grade:', committeeTitle: 'Decision of the committee:', signature: 'PTE Credit Transfer' },
-    de: { greeting: (name) => `Liebe/r ${name},`, button: 'Mein Dashboard öffnen', linkNote: 'Aus Sicherheitsgründen ist dieser Link 10 Minuten gültig. Danach melden Sie sich bitte wie gewohnt an.', noteTitle: 'Nachricht des Gutachters:', reasonTitle: 'Begründung:', gradeTitle: 'Endnote:', committeeTitle: 'Entscheidung des Ausschusses:', signature: 'PTE Kreditübertragung' },
+    hu: { greeting: (name) => `Kedves ${name}!`, button: 'Irányítópult megnyitása', linkNote: 'Biztonsági okokból ez a link 10 percig érvényes. Ezután jelentkezzen be a szokásos módon.', noteTitle: 'A bíráló üzenete:', reasonTitle: 'Indoklás:', gradeTitle: 'Végső jegy:', committeeTitle: 'A bizottság döntése:', signature: '{{institution}} Kreditátvitel' },
+    en: { greeting: (name) => `Dear ${name},`, button: 'Open my dashboard', linkNote: 'For your security, this link is valid for 10 minutes. After that, please log in as usual.', noteTitle: "Reviewer's message:", reasonTitle: 'Reason:', gradeTitle: 'Final grade:', committeeTitle: 'Decision of the committee:', signature: '{{institution}} Credit Transfer' },
+    de: { greeting: (name) => `Liebe/r ${name},`, button: 'Mein Dashboard öffnen', linkNote: 'Aus Sicherheitsgründen ist dieser Link 10 Minuten gültig. Danach melden Sie sich bitte wie gewohnt an.', noteTitle: 'Nachricht des Gutachters:', reasonTitle: 'Begründung:', gradeTitle: 'Endnote:', committeeTitle: 'Entscheidung des Ausschusses:', signature: '{{institution}} Kreditübertragung' },
 };
 
 const templates = {
@@ -97,7 +98,7 @@ const templates = {
             after: () => `<p>Kérjük, jelentkezzen be, nyissa meg az <strong>Állapotom</strong> fület, és kattintson a <strong>Hiányzó információ hozzáadása</strong> gombra.</p>`,
         },
         draftReminder: {
-            subject: 'Be nem küldött kérelemtervezet – PTE Kreditátvitel',
+            subject: 'Be nem küldött kérelemtervezet – {{institution}} Kreditátvitel',
             body: () => `<p>Van egy kérelemtervezete, amelyet még nem küldött be.</p>`,
             deadline: (date) => `<p>A jelentkezés lezárul: <strong>${date}</strong> (budapesti idő szerint). A be nem küldött tervezetek a félév lezárásakor törlődnek.</p>`,
             after: () => `<p>Kérjük, jelentkezzen be, és küldje be kérelmét a határidő előtt.</p>`,
@@ -105,10 +106,10 @@ const templates = {
         withdrawn: {
             subject: 'Kreditátviteli kérelmét visszavonta',
             body: () => `<p>Kreditátviteli kérelmét visszavonta. A bíráló már nem foglalkozik vele.</p>
-                <p>Ugyanarra a PTE-kurzusra bármikor beadhat új kérelmet. Ha nem Ön vonta vissza, kérjük, forduljon a Tanulmányi Osztályhoz.</p>`,
+                <p>Ugyanarra {{institutionArticle}} {{institution}}-kurzusra bármikor beadhat új kérelmet. Ha nem Ön vonta vissza, kérjük, forduljon a Tanulmányi Osztályhoz.</p>`,
         },
         programmeChanged: {
-            subject: 'Megváltozott a szakja – PTE Kreditátvitel',
+            subject: 'Megváltozott a szakja – {{institution}} Kreditátvitel',
             body: ({ from, to }) => `<p>Az adminisztrátor megváltoztatta a szakját: <strong>${from}</strong> helyett mostantól <strong>${to}</strong>.</p>`,
             withdrawnIntro: 'Ezeket a kérelmeit visszavontuk (indoklás: a szakot az adminisztrátor megváltoztatta):',
             noneWithdrawn: '<p>Egyetlen kérelmét sem kellett visszavonni.</p>',
@@ -145,7 +146,7 @@ const templates = {
             after: () => `<p>Please log in, open the <strong>My Status</strong> tab and click <strong>Add Missing Info</strong>.</p>`,
         },
         draftReminder: {
-            subject: 'Your draft has not been submitted – PTE Credit Transfer',
+            subject: 'Your draft has not been submitted – {{institution}} Credit Transfer',
             body: () => `<p>You have an application draft that has not been submitted yet.</p>`,
             deadline: (date) => `<p>Applications close on <strong>${date}</strong> (Budapest time). Unsent drafts are deleted when the semester is closed.</p>`,
             after: () => `<p>Please log in and submit your application before then.</p>`,
@@ -153,10 +154,10 @@ const templates = {
         withdrawn: {
             subject: 'You withdrew your credit transfer application',
             body: () => `<p>You withdrew your credit transfer application. The reviewer will no longer work on it.</p>
-                <p>You can submit a new request for the same PTE course at any time. If you did not withdraw it, please contact the Student Office.</p>`,
+                <p>You can submit a new request for the same {{institution}} course at any time. If you did not withdraw it, please contact the Student Office.</p>`,
         },
         programmeChanged: {
-            subject: 'Your study programme has changed – PTE Credit Transfer',
+            subject: 'Your study programme has changed – {{institution}} Credit Transfer',
             body: ({ from, to }) => `<p>The administrator changed your study programme from <strong>${from}</strong> to <strong>${to}</strong>.</p>`,
             withdrawnIntro: 'These applications were withdrawn (reason: programme changed by the administrator):',
             noneWithdrawn: '<p>None of your applications had to be withdrawn.</p>',
@@ -193,7 +194,7 @@ const templates = {
             after: () => `<p>Bitte melden Sie sich an, öffnen Sie den Reiter <strong>Mein Status</strong> und klicken Sie auf <strong>Fehlende Informationen hinzufügen</strong>.</p>`,
         },
         draftReminder: {
-            subject: 'Ihr Entwurf wurde noch nicht gesendet – PTE-Kreditübertragung',
+            subject: 'Ihr Entwurf wurde noch nicht gesendet – {{institution}}-Kreditübertragung',
             body: () => `<p>Sie haben einen Antragsentwurf, der noch nicht gesendet wurde.</p>`,
             deadline: (date) => `<p>Anträge sind bis <strong>${date}</strong> (Budapester Zeit) möglich. Nicht gesendete Entwürfe werden beim Abschluss des Semesters gelöscht.</p>`,
             after: () => `<p>Bitte melden Sie sich an und senden Sie Ihren Antrag vorher ab.</p>`,
@@ -201,10 +202,10 @@ const templates = {
         withdrawn: {
             subject: 'Sie haben Ihren Antrag auf Kreditübertragung zurückgezogen',
             body: () => `<p>Sie haben Ihren Antrag auf Kreditübertragung zurückgezogen. Der Gutachter bearbeitet ihn nicht mehr.</p>
-                <p>Für denselben PTE-Kurs können Sie jederzeit einen neuen Antrag stellen. Falls Sie ihn nicht zurückgezogen haben, wenden Sie sich bitte an das Studierendensekretariat.</p>`,
+                <p>Für denselben {{institution}}-Kurs können Sie jederzeit einen neuen Antrag stellen. Falls Sie ihn nicht zurückgezogen haben, wenden Sie sich bitte an das Studierendensekretariat.</p>`,
         },
         programmeChanged: {
-            subject: 'Ihr Studiengang wurde geändert – PTE-Kreditübertragung',
+            subject: 'Ihr Studiengang wurde geändert – {{institution}}-Kreditübertragung',
             body: ({ from, to }) => `<p>Der Administrator hat Ihren Studiengang von <strong>${from}</strong> auf <strong>${to}</strong> geändert.</p>`,
             withdrawnIntro: 'Diese Anträge wurden zurückgezogen (Begründung: Studiengang vom Administrator geändert):',
             noneWithdrawn: '<p>Keiner Ihrer Anträge musste zurückgezogen werden.</p>',
@@ -306,28 +307,28 @@ const staffRoleLabels = {
 const accountTemplates = {
     hu: {
         verifyAccount: {
-            subject: 'Teendő: erősítse meg PTE-fiókját',
-            heading: 'Üdvözöljük a PTE Kreditátviteli rendszerében!',
+            subject: 'Teendő: erősítse meg {{institution}}-fiókját',
+            heading: 'Üdvözöljük {{institutionArticle}} {{institution}} Kreditátviteli rendszerében!',
             text: (_, __, { hours }) => `Kérjük, kattintson az alábbi gombra egyetemi e-mail-címe megerősítéséhez és fiókja aktiválásához. A link ${hours} óráig érvényes.`,
             button: 'Fiók megerősítése',
             footer: 'Ha a gomb nem működik, másolja be ezt a linket a böngészőjébe:',
         },
         resetPassword: {
-            subject: 'PTE Kreditátvitel: jelszó visszaállítása',
+            subject: '{{institution}} Kreditátvitel: jelszó visszaállítása',
             heading: 'Jelszó-visszaállítási kérelem',
-            text: (_, __, { minutes }) => `Jelszó-visszaállítást kért PTE Kreditátviteli fiókjához. Új jelszó beállításához kattintson az alábbi gombra. A link ${minutes} percig érvényes.`,
+            text: (_, __, { minutes }) => `Jelszó-visszaállítást kért {{institution}} Kreditátviteli fiókjához. Új jelszó beállításához kattintson az alábbi gombra. A link ${minutes} percig érvényes.`,
             button: 'Jelszó visszaállítása',
             footer: 'Ha nem Ön kérte, hagyja figyelmen kívül ezt az e-mailt.',
         },
         reviewerInvite: {
-            subject: 'Meghívó bírálónak – PTE Kreditátvitel',
-            heading: 'Meghívó a PTE Kreditátviteli rendszerébe',
+            subject: 'Meghívó bírálónak – {{institution}} Kreditátvitel',
+            heading: 'Meghívó {{institutionArticle}} {{institution}} Kreditátviteli rendszerébe',
             text: (programme) => `Meghívást kapott bírálónak: ${programme}. Az alábbi gombra kattintva állítsa be jelszavát és aktiválja fiókját.`,
             button: 'Meghívó elfogadása',
             footer: 'A link 7 napig érvényes, és csak egyszer használható. Ha a gomb nem működik, másolja be ezt a linket a böngészőjébe:',
         },
         lateAccess: {
-            subject: 'Késői hozzáférés – PTE Kreditátvitel',
+            subject: 'Késői hozzáférés – {{institution}} Kreditátvitel',
             heading: 'Késői hozzáférést kapott',
             text: (_, deadline) => `Az adminisztrátor késői hozzáférést adott Önnek: ${deadline}-ig (budapesti idő) regisztrálhat és beadhatja kreditátviteli kérelmét, akkor is, ha a jelentkezési időszak lezárult.`,
             button: 'Tovább a rendszerbe',
@@ -335,104 +336,104 @@ const accountTemplates = {
         },
         // Round 2 Group 2: someone only on committees, for the programmes listed
         committeeInvite: {
-            subject: 'Meghívó a bizottságba – PTE Kreditátvitel',
-            heading: 'Meghívó a PTE Kreditátviteli rendszerébe',
+            subject: 'Meghívó a bizottságba – {{institution}} Kreditátvitel',
+            heading: 'Meghívó {{institutionArticle}} {{institution}} Kreditátviteli rendszerébe',
             text: (programme) => `Meghívást kapott a bizottságba: ${programme}. A bizottság megerősíti vagy módosítja a bírálók döntéseit. Az alábbi gombra kattintva állítsa be jelszavát és aktiválja fiókját.`,
             button: 'Meghívó elfogadása',
             footer: 'A link 7 napig érvényes, és csak egyszer használható. Ha a gomb nem működik, másolja be ezt a linket a böngészőjébe:',
         },
         adminInvite: {
-            subject: 'Meghívó adminisztrátornak – PTE Kreditátvitel',
-            heading: 'Meghívó a PTE Kreditátviteli rendszerébe',
-            text: 'Meghívást kapott a PTE Kreditátviteli rendszer adminisztrátorának. Az alábbi gombra kattintva állítsa be jelszavát és aktiválja fiókját.',
+            subject: 'Meghívó adminisztrátornak – {{institution}} Kreditátvitel',
+            heading: 'Meghívó {{institutionArticle}} {{institution}} Kreditátviteli rendszerébe',
+            text: 'Meghívást kapott {{institutionArticle}} {{institution}} Kreditátviteli rendszer adminisztrátorának. Az alábbi gombra kattintva állítsa be jelszavát és aktiválja fiókját.',
             button: 'Meghívó elfogadása',
             footer: 'A link 7 napig érvényes, és csak egyszer használható. Ha a gomb nem működik, másolja be ezt a linket a böngészőjébe:',
         },
     },
     en: {
         verifyAccount: {
-            subject: 'Action required: verify your PTE account',
-            heading: 'Welcome to the PTE Credit Transfer System!',
+            subject: 'Action required: verify your {{institution}} account',
+            heading: 'Welcome to the {{institution}} Credit Transfer System!',
             text: (_, __, { hours }) => `Please click the button below to verify your university email address and activate your account. This link is valid for ${hours} hours.`,
             button: 'Verify my account',
             footer: "If the button doesn't work, copy this link into your browser:",
         },
         resetPassword: {
-            subject: 'PTE Credit Transfer: password reset',
+            subject: '{{institution}} Credit Transfer: password reset',
             heading: 'Password reset request',
-            text: (_, __, { minutes }) => `You asked to reset the password of your PTE Credit Transfer account. Click the button below to set a new password. This link is valid for ${minutes} minutes.`,
+            text: (_, __, { minutes }) => `You asked to reset the password of your {{institution}} Credit Transfer account. Click the button below to set a new password. This link is valid for ${minutes} minutes.`,
             button: 'Reset password',
             footer: 'If you did not ask for this, you can ignore this email.',
         },
         reviewerInvite: {
-            subject: 'Reviewer invitation – PTE Credit Transfer',
-            heading: 'Invitation to the PTE Credit Transfer System',
+            subject: 'Reviewer invitation – {{institution}} Credit Transfer',
+            heading: 'Invitation to the {{institution}} Credit Transfer System',
             text: (programme) => `You have been invited as a reviewer for: ${programme}. Click the button below to set your password and activate your account.`,
             button: 'Accept invitation',
             footer: "This link is valid for 7 days and can be used once. If the button doesn't work, copy this link into your browser:",
         },
         lateAccess: {
-            subject: 'Late access – PTE Credit Transfer',
+            subject: 'Late access – {{institution}} Credit Transfer',
             heading: 'You have been given late access',
             text: (_, deadline) => `The administrator has given you late access: you can register and submit your credit transfer application until ${deadline} (Budapest time), even though the application period is closed.`,
             button: 'Go to the application system',
             footer: "If the button doesn't work, copy this link into your browser:",
         },
         committeeInvite: {
-            subject: 'Committee invitation – PTE Credit Transfer',
-            heading: 'Invitation to the PTE Credit Transfer System',
+            subject: 'Committee invitation – {{institution}} Credit Transfer',
+            heading: 'Invitation to the {{institution}} Credit Transfer System',
             text: (programme) => `You have been invited to the committee for: ${programme}. The committee confirms or changes the reviewers' decisions. Click the button below to set your password and activate your account.`,
             button: 'Accept invitation',
             footer: "This link is valid for 7 days and can be used once. If the button doesn't work, copy this link into your browser:",
         },
         adminInvite: {
-            subject: 'Administrator invitation – PTE Credit Transfer',
-            heading: 'Invitation to the PTE Credit Transfer System',
-            text: 'You have been invited to be an administrator of the PTE Credit Transfer System. Click the button below to set your password and activate your account.',
+            subject: 'Administrator invitation – {{institution}} Credit Transfer',
+            heading: 'Invitation to the {{institution}} Credit Transfer System',
+            text: 'You have been invited to be an administrator of the {{institution}} Credit Transfer System. Click the button below to set your password and activate your account.',
             button: 'Accept invitation',
             footer: "This link is valid for 7 days and can be used once. If the button doesn't work, copy this link into your browser:",
         },
     },
     de: {
         verifyAccount: {
-            subject: 'Handlungsbedarf: Bestätigen Sie Ihr PTE-Konto',
-            heading: 'Willkommen im PTE-Kreditübertragungssystem!',
+            subject: 'Handlungsbedarf: Bestätigen Sie Ihr {{institution}}-Konto',
+            heading: 'Willkommen im {{institution}}-Kreditübertragungssystem!',
             text: (_, __, { hours }) => `Bitte klicken Sie auf die Schaltfläche unten, um Ihre Universitäts-E-Mail-Adresse zu bestätigen und Ihr Konto zu aktivieren. Dieser Link ist ${hours} Stunden gültig.`,
             button: 'Konto bestätigen',
             footer: 'Falls die Schaltfläche nicht funktioniert, kopieren Sie diesen Link in Ihren Browser:',
         },
         resetPassword: {
-            subject: 'PTE-Kreditübertragung: Passwort zurücksetzen',
+            subject: '{{institution}}-Kreditübertragung: Passwort zurücksetzen',
             heading: 'Anfrage zum Zurücksetzen des Passworts',
-            text: (_, __, { minutes }) => `Sie haben das Zurücksetzen des Passworts für Ihr PTE-Kreditübertragungskonto angefordert. Klicken Sie auf die Schaltfläche unten, um ein neues Passwort festzulegen. Dieser Link ist ${minutes} Minuten gültig.`,
+            text: (_, __, { minutes }) => `Sie haben das Zurücksetzen des Passworts für Ihr {{institution}}-Kreditübertragungskonto angefordert. Klicken Sie auf die Schaltfläche unten, um ein neues Passwort festzulegen. Dieser Link ist ${minutes} Minuten gültig.`,
             button: 'Passwort zurücksetzen',
             footer: 'Falls Sie dies nicht angefordert haben, können Sie diese E-Mail ignorieren.',
         },
         reviewerInvite: {
-            subject: 'Einladung als Gutachter – PTE-Kreditübertragung',
-            heading: 'Einladung zum PTE-Kreditübertragungssystem',
+            subject: 'Einladung als Gutachter – {{institution}}-Kreditübertragung',
+            heading: 'Einladung zum {{institution}}-Kreditübertragungssystem',
             text: (programme) => `Sie wurden als Gutachter eingeladen für: ${programme}. Klicken Sie auf die Schaltfläche unten, um Ihr Passwort festzulegen und Ihr Konto zu aktivieren.`,
             button: 'Einladung annehmen',
             footer: 'Dieser Link ist 7 Tage gültig und kann nur einmal verwendet werden. Falls die Schaltfläche nicht funktioniert, kopieren Sie diesen Link in Ihren Browser:',
         },
         lateAccess: {
-            subject: 'Später Zugang – PTE-Kreditübertragung',
+            subject: 'Später Zugang – {{institution}}-Kreditübertragung',
             heading: 'Sie haben späten Zugang erhalten',
             text: (_, deadline) => `Der Administrator hat Ihnen späten Zugang gewährt: Bis ${deadline} (Budapester Zeit) können Sie sich registrieren und Ihren Antrag auf Kreditübertragung einreichen, auch wenn der Antragszeitraum geschlossen ist.`,
             button: 'Zum Antragssystem',
             footer: 'Falls die Schaltfläche nicht funktioniert, kopieren Sie diesen Link in Ihren Browser:',
         },
         committeeInvite: {
-            subject: 'Einladung in den Ausschuss – PTE-Kreditübertragung',
-            heading: 'Einladung zum PTE-Kreditübertragungssystem',
+            subject: 'Einladung in den Ausschuss – {{institution}}-Kreditübertragung',
+            heading: 'Einladung zum {{institution}}-Kreditübertragungssystem',
             text: (programme) => `Sie wurden in den Ausschuss eingeladen für: ${programme}. Der Ausschuss bestätigt oder ändert die Entscheidungen der Gutachter/innen. Klicken Sie auf die Schaltfläche unten, um Ihr Passwort festzulegen und Ihr Konto zu aktivieren.`,
             button: 'Einladung annehmen',
             footer: 'Dieser Link ist 7 Tage gültig und kann nur einmal verwendet werden. Falls die Schaltfläche nicht funktioniert, kopieren Sie diesen Link in Ihren Browser:',
         },
         adminInvite: {
-            subject: 'Einladung als Administrator – PTE-Kreditübertragung',
-            heading: 'Einladung zum PTE-Kreditübertragungssystem',
-            text: 'Sie wurden als Administrator des PTE-Kreditübertragungssystems eingeladen. Klicken Sie auf die Schaltfläche unten, um Ihr Passwort festzulegen und Ihr Konto zu aktivieren.',
+            subject: 'Einladung als Administrator – {{institution}}-Kreditübertragung',
+            heading: 'Einladung zum {{institution}}-Kreditübertragungssystem',
+            text: 'Sie wurden als Administrator des {{institution}}-Kreditübertragungssystems eingeladen. Klicken Sie auf die Schaltfläche unten, um Ihr Passwort festzulegen und Ihr Konto zu aktivieren.',
             button: 'Einladung annehmen',
             footer: 'Dieser Link ist 7 Tage gültig und kann nur einmal verwendet werden. Falls die Schaltfläche nicht funktioniert, kopieren Sie diesen Link in Ihren Browser:',
         },
@@ -475,13 +476,13 @@ const buildAccountEmail = (type, lang, { url, programme = '', deadline = null, h
 const rosterTemplates = {
     hu: {
         emailChanged: {
-            subject: 'Megváltozott a bejelentkezési e-mail-címe – PTE Kreditátvitel',
+            subject: 'Megváltozott a bejelentkezési e-mail-címe – {{institution}} Kreditátvitel',
             heading: 'Új bejelentkezési e-mail-cím',
-            text: (email) => `A Neptunból kapott hallgatói lista alapján PTE Kreditátviteli fiókjának bejelentkezési e-mail-címe mostantól: ${email}. Ezentúl ezzel a címmel jelentkezzen be. Ha úgy gondolja, hogy ez hiba, forduljon az adminisztrátorhoz.`,
+            text: (email) => `A Neptunból kapott hallgatói lista alapján {{institution}} Kreditátviteli fiókjának bejelentkezési e-mail-címe mostantól: ${email}. Ezentúl ezzel a címmel jelentkezzen be. Ha úgy gondolja, hogy ez hiba, forduljon az adminisztrátorhoz.`,
             button: 'Bejelentkezés',
         },
         accessApproved: {
-            subject: 'Hozzáférési kérelmét elfogadták – PTE Kreditátvitel',
+            subject: 'Hozzáférési kérelmét elfogadták – {{institution}} Kreditátvitel',
             heading: 'Felkerült a hallgatói listára',
             open: 'Hozzáférési kérelmét elfogadtuk: felkerült a hallgatói listára. Most már regisztrálhat a Neptun-kódjával és ezzel az e-mail-címmel.',
             closed: (date) => `Hozzáférési kérelmét elfogadtuk: felkerült a hallgatói listára. A jelentkezési időszak most zárva van. Regisztrálni akkor tud a Neptun-kódjával és ezzel az e-mail-címmel, amikor a jelentkezési időszak megnyílik${date ? ` (${date}, budapesti idő)` : ''}.`,
@@ -489,7 +490,7 @@ const rosterTemplates = {
             buttonClosed: 'A regisztrációs oldal',
         },
         accessRejected: {
-            subject: 'Hozzáférési kérelmét elutasították – PTE Kreditátvitel',
+            subject: 'Hozzáférési kérelmét elutasították – {{institution}} Kreditátvitel',
             heading: 'Hozzáférési kérelem elutasítva',
             text: 'Hozzáférési kérelmét az adminisztrátor nem fogadta el.',
             reasonTitle: 'Indoklás:',
@@ -499,13 +500,13 @@ const rosterTemplates = {
     },
     en: {
         emailChanged: {
-            subject: 'Your login email has changed – PTE Credit Transfer',
+            subject: 'Your login email has changed – {{institution}} Credit Transfer',
             heading: 'New login email address',
-            text: (email) => `Following the student list from Neptun, the login email address of your PTE Credit Transfer account is now: ${email}. Please log in with this address from now on. If you think this is a mistake, contact the administrator.`,
+            text: (email) => `Following the student list from Neptun, the login email address of your {{institution}} Credit Transfer account is now: ${email}. Please log in with this address from now on. If you think this is a mistake, contact the administrator.`,
             button: 'Log in',
         },
         accessApproved: {
-            subject: 'Your access request was approved – PTE Credit Transfer',
+            subject: 'Your access request was approved – {{institution}} Credit Transfer',
             heading: 'You are on the student list',
             open: 'Your request for access was approved: you are now on the student list. You can register now with your Neptun code and this email address.',
             closed: (date) => `Your request for access was approved: you are now on the student list. The application period is closed at the moment. You can register with your Neptun code and this email address once the application period opens${date ? ` (${date}, Budapest time)` : ''}.`,
@@ -513,7 +514,7 @@ const rosterTemplates = {
             buttonClosed: 'Go to the registration page',
         },
         accessRejected: {
-            subject: 'Your access request was not approved – PTE Credit Transfer',
+            subject: 'Your access request was not approved – {{institution}} Credit Transfer',
             heading: 'Access request not approved',
             text: 'Your request for access was not approved by the administrator.',
             reasonTitle: 'Reason:',
@@ -523,13 +524,13 @@ const rosterTemplates = {
     },
     de: {
         emailChanged: {
-            subject: 'Ihre Anmelde-E-Mail-Adresse wurde geändert – PTE-Kreditübertragung',
+            subject: 'Ihre Anmelde-E-Mail-Adresse wurde geändert – {{institution}}-Kreditübertragung',
             heading: 'Neue Anmelde-E-Mail-Adresse',
-            text: (email) => `Laut der Studierendenliste aus Neptun lautet die Anmelde-E-Mail-Adresse Ihres PTE-Kreditübertragungskontos jetzt: ${email}. Bitte melden Sie sich ab sofort mit dieser Adresse an. Falls Sie dies für einen Fehler halten, wenden Sie sich an den Administrator.`,
+            text: (email) => `Laut der Studierendenliste aus Neptun lautet die Anmelde-E-Mail-Adresse Ihres {{institution}}-Kreditübertragungskontos jetzt: ${email}. Bitte melden Sie sich ab sofort mit dieser Adresse an. Falls Sie dies für einen Fehler halten, wenden Sie sich an den Administrator.`,
             button: 'Anmelden',
         },
         accessApproved: {
-            subject: 'Ihr Zugangsantrag wurde genehmigt – PTE-Kreditübertragung',
+            subject: 'Ihr Zugangsantrag wurde genehmigt – {{institution}}-Kreditübertragung',
             heading: 'Sie stehen jetzt auf der Studierendenliste',
             open: 'Ihr Zugangsantrag wurde genehmigt: Sie stehen jetzt auf der Studierendenliste. Sie können sich jetzt mit Ihrem Neptun-Code und dieser E-Mail-Adresse registrieren.',
             closed: (date) => `Ihr Zugangsantrag wurde genehmigt: Sie stehen jetzt auf der Studierendenliste. Der Antragszeitraum ist derzeit geschlossen. Sie können sich mit Ihrem Neptun-Code und dieser E-Mail-Adresse registrieren, sobald der Antragszeitraum beginnt${date ? ` (${date}, Budapester Zeit)` : ''}.`,
@@ -537,7 +538,7 @@ const rosterTemplates = {
             buttonClosed: 'Zur Registrierungsseite',
         },
         accessRejected: {
-            subject: 'Ihr Zugangsantrag wurde abgelehnt – PTE-Kreditübertragung',
+            subject: 'Ihr Zugangsantrag wurde abgelehnt – {{institution}}-Kreditübertragung',
             heading: 'Zugangsantrag abgelehnt',
             text: 'Ihr Zugangsantrag wurde vom Administrator nicht genehmigt.',
             reasonTitle: 'Begründung:',
@@ -598,7 +599,7 @@ const reviewerTemplates = {
     hu: {
         greeting: (name) => `Kedves ${name}!`,
         button: 'Bejelentkezés',
-        signature: 'PTE Kreditátvitel',
+        signature: '{{institution}} Kreditátvitel',
         // The daily summary (round 2 Group 1): what is new since the last one, at 07:00 Budapest time
         dailySummary: {
             subject: 'Napi összefoglaló: új kérelmek és válaszok',
@@ -625,7 +626,7 @@ const reviewerTemplates = {
     en: {
         greeting: (name) => `Dear ${name},`,
         button: 'Log in',
-        signature: 'PTE Credit Transfer',
+        signature: '{{institution}} Credit Transfer',
         dailySummary: {
             subject: 'Daily summary: new applications and replies',
             intro: '<p>This happened in your programmes since your last summary:</p>',
@@ -649,7 +650,7 @@ const reviewerTemplates = {
     de: {
         greeting: (name) => `Liebe/r ${name},`,
         button: 'Anmelden',
-        signature: 'PTE-Kreditübertragung',
+        signature: '{{institution}}-Kreditübertragung',
         dailySummary: {
             subject: 'Tägliche Zusammenfassung: neue Anträge und Antworten',
             intro: '<p>Seit Ihrer letzten Zusammenfassung ist in Ihren Studiengängen Folgendes geschehen:</p>',
@@ -705,7 +706,7 @@ const adminTemplates = {
     hu: {
         greeting: (name) => `Kedves ${name}!`,
         button: 'Bejelentkezés',
-        signature: 'PTE Kreditátvitel',
+        signature: '{{institution}} Kreditátvitel',
         noMainReviewer: {
             subject: 'Egy szaknak nincs fő bírálója',
             body: ({ programme, extras }) => `<p>A(z) <strong>${programme}</strong> szaknak nincs többé fő bírálója. További bírálói: ${extras}.</p><p>A segítő további bírálók tovább dolgoznak a kérelmeken. Válasszon új fő bírálót a Bírálók menüben: tegyen meg egy további bírálót fő bírálónak, vagy hívjon meg valakit. Ha senki sem segíthet, a szak kérelmei Önre várnak.</p>`,
@@ -728,7 +729,7 @@ const adminTemplates = {
     en: {
         greeting: (name) => `Dear ${name},`,
         button: 'Log in',
-        signature: 'PTE Credit Transfer',
+        signature: '{{institution}} Credit Transfer',
         noMainReviewer: {
             subject: 'A programme has no main reviewer',
             body: ({ programme, extras }) => `<p><strong>${programme}</strong> no longer has a main reviewer. Its extra reviewers: ${extras}.</p><p>Extra reviewers who are allowed to assist keep working on the applications. Choose a new main reviewer under Reviewers: make an extra reviewer the main one, or invite someone. If nobody is allowed to assist, the programme's applications wait for you.</p>`,
@@ -751,7 +752,7 @@ const adminTemplates = {
     de: {
         greeting: (name) => `Liebe/r ${name},`,
         button: 'Anmelden',
-        signature: 'PTE-Kreditübertragung',
+        signature: '{{institution}}-Kreditübertragung',
         noMainReviewer: {
             subject: 'Ein Studiengang hat keine/n Hauptgutachter/in',
             body: ({ programme, extras }) => `<p><strong>${programme}</strong> hat keine/n Hauptgutachter/in mehr. Zusätzliche Gutachter/innen: ${extras}.</p><p>Zusätzliche Gutachter/innen, die mithelfen dürfen, arbeiten weiter an den Anträgen. Wählen Sie unter Gutachter/innen eine neue Hauptperson: Machen Sie eine zusätzliche Person dazu oder laden Sie jemanden ein. Darf niemand mithelfen, warten die Anträge des Studiengangs auf Sie.</p>`,
@@ -847,7 +848,7 @@ const committeeTemplates = {
     hu: {
         greeting: (name) => `Kedves ${name}!`,
         button: 'Bejelentkezés',
-        signature: 'PTE Kreditátvitel',
+        signature: '{{institution}} Kreditátvitel',
         dailySummary: {
             subject: 'Bizottsági napi összefoglaló: megerősítendő döntések',
             intro: '<p>Az előző összefoglaló óta ezek a döntések kerültek a bizottság elé az Ön szakjain:</p>',
@@ -867,7 +868,7 @@ const committeeTemplates = {
     en: {
         greeting: (name) => `Dear ${name},`,
         button: 'Log in',
-        signature: 'PTE Credit Transfer',
+        signature: '{{institution}} Credit Transfer',
         dailySummary: {
             subject: 'Committee daily summary: decisions to confirm',
             intro: '<p>These decisions have come to the committee in your programmes since your last summary:</p>',
@@ -887,7 +888,7 @@ const committeeTemplates = {
     de: {
         greeting: (name) => `Liebe/r ${name},`,
         button: 'Anmelden',
-        signature: 'PTE-Kreditübertragung',
+        signature: '{{institution}}-Kreditübertragung',
         dailySummary: {
             subject: 'Tägliche Zusammenfassung des Ausschusses: zu bestätigende Entscheidungen',
             intro: '<p>Seit Ihrer letzten Zusammenfassung sind diese Entscheidungen in Ihren Studiengängen an den Ausschuss gegangen:</p>',
@@ -944,6 +945,29 @@ const buildCommitteeSummaryEmail = (lang, { name, decisions = [], waiting = 0 })
 };
 
 // Every text table by language, for the translation check (frontend: npm run check:translations)
+// The institution (config/institution.js) in every email: the texts hold {{institution}} and, in
+// Hungarian, {{institutionArticle}} ("a" or "az" before the name), filled in when an email is built,
+// so the setting is read then, not when this file is loaded. HTML-escaped in the body.
+const INSTITUTION_TOKENS = /\{\{(institution|institutionArticle)\}\}/g;
+const fillInstitution = (text, html) => (typeof text !== 'string' ? text : text.replace(INSTITUTION_TOKENS, (_, token) => {
+    const value = token === 'institution' ? institutionName() : institutionArticleHu();
+    return html ? escapeHtml(value) : value;
+}));
+const withInstitution = (build) => (...args) => {
+    const email = build(...args);
+    if (!email) return email; // some builders return null when there is nothing to send
+    return { ...email, subject: fillInstitution(email.subject, false), html: fillInstitution(email.html, true) };
+};
+
 const translatedTables = { templates, statusLabels, reasons, common, accountTemplates, gradeNames, reviewerTemplates, staffRoleLabels, adminTemplates, committeeTemplates };
 
-module.exports = { buildEmail, buildAccountEmail, buildRosterEmail, rosterTemplates, buildReviewerEmail, buildReviewerSummaryEmail, buildAdminEmail, buildCommitteeEmail, buildCommitteeSummaryEmail, gradeLabel, normalizeLanguage, escapeHtml, statusLabels, templates, reasons, staffRoleLabels, translatedTables };
+module.exports = {
+    buildEmail: withInstitution(buildEmail),
+    buildAccountEmail: withInstitution(buildAccountEmail),
+    buildRosterEmail: withInstitution(buildRosterEmail),
+    buildReviewerEmail: withInstitution(buildReviewerEmail),
+    buildReviewerSummaryEmail: withInstitution(buildReviewerSummaryEmail),
+    buildAdminEmail: withInstitution(buildAdminEmail),
+    buildCommitteeEmail: withInstitution(buildCommitteeEmail),
+    buildCommitteeSummaryEmail: withInstitution(buildCommitteeSummaryEmail),
+    rosterTemplates, gradeLabel, normalizeLanguage, escapeHtml, statusLabels, templates, reasons, staffRoleLabels, translatedTables };

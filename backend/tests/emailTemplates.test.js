@@ -164,3 +164,81 @@ test('the verification and reset emails say how long their link works (from .env
     // Other numbers from .env come through as they are
     assert.ok(buildAccountEmail('resetPassword', 'en', { url: 'x', minutes: 45 }).html.includes('45 minutes'));
 });
+
+// The institution (config/institution.js) in every email: no fixed "PTE" left, the Hungarian
+// article matches the name, nothing unfilled, and the name is escaped in the body
+const emailsFor = (lang) => {
+    const e = require('../utils/emailTemplates');
+    const item = { student: 'S', course: 'C1', programme: 'CS' };
+    const data = {
+        name: 'Anna', status: 'approved', finalGrade: 4, note: 'n', url: 'http://localhost:3000/x', programme: 'CS',
+        programmes: [{ name: 'CS', pending: 1, needsInfo: 0 }], deadline: new Date('2027-01-15T10:00:00Z'), course: 'C1',
+        student: 'S', email: 'a@x.example', reason: 'r', semester: 'S1', extras: 'E', hours: 24, minutes: 30,
+        newApplications: [item], replies: [item], changed: [{ ...item, status: 'approved' }], decisions: [item], waiting: 1, pending: 1, needsInfo: 1, awaiting: 1,
+    };
+    const tables = e.translatedTables;
+    // Only the email types: the reviewer, admin and committee tables also hold shared parts (greeting, button…)
+    const types = (table, skip = []) => Object.keys(table).filter((type) => table[type] && table[type].subject && !skip.includes(type));
+    return [
+        ...Object.keys(tables.templates[lang]).map((type) => [`email ${type}`, e.buildEmail(type, lang, data)]),
+        ...Object.keys(tables.accountTemplates[lang]).map((type) => [`account ${type}`, e.buildAccountEmail(type, lang, data)]),
+        ...Object.keys(e.rosterTemplates[lang]).map((type) => [`roster ${type}`, e.buildRosterEmail(type, lang, data)]),
+        ...types(tables.reviewerTemplates[lang], ['dailySummary']).map((type) => [`reviewer ${type}`, e.buildReviewerEmail(type, lang, data)]),
+        ...types(tables.adminTemplates[lang]).map((type) => [`admin ${type}`, e.buildAdminEmail(type, lang, data)]),
+        ...types(tables.committeeTemplates[lang], ['dailySummary']).map((type) => [`committee ${type}`, e.buildCommitteeEmail(type, lang, data)]),
+        ['reviewer summary', e.buildReviewerSummaryEmail(lang, data)],
+        ['committee summary', e.buildCommitteeSummaryEmail(lang, data)],
+    ];
+};
+const withInstitution = (name, article, fn) => {
+    const saved = [process.env.INSTITUTION_SHORT_NAME, process.env.INSTITUTION_ARTICLE_HU];
+    process.env.INSTITUTION_SHORT_NAME = name;
+    process.env.INSTITUTION_ARTICLE_HU = article;
+    try { fn(); } finally {
+        [process.env.INSTITUTION_SHORT_NAME, process.env.INSTITUTION_ARTICLE_HU] = saved;
+        if (saved[0] === undefined) delete process.env.INSTITUTION_SHORT_NAME;
+        if (saved[1] === undefined) delete process.env.INSTITUTION_ARTICLE_HU;
+    }
+};
+
+test('every email names the institution from the setting, never a fixed "PTE", with nothing left unfilled', () => {
+    withInstitution('TESTU', 'a', () => {
+        let named = 0;
+        for (const lang of LANGUAGES) {
+            for (const [what, { subject, html }] of emailsFor(lang)) {
+                for (const text of [subject, html]) {
+                    assert.ok(!/\bPTE\b/.test(text), `${lang} ${what}: "PTE" left`);
+                    assert.ok(!/\{\{\s*institution/.test(text), `${lang} ${what}: a token left unfilled`);
+                }
+                if (`${subject}${html}`.includes('TESTU')) named += 1;
+            }
+            // The app's name is in the subject of the account emails in every language
+            const { subject } = require('../utils/emailTemplates').buildAccountEmail('resetPassword', lang, { url: 'x', minutes: 30 });
+            assert.ok(subject.includes('TESTU'), `${lang}: reset subject`);
+        }
+        assert.ok(named >= 40, `the name appears in ${named} emails`);
+    });
+});
+
+test('the Hungarian article follows INSTITUTION_ARTICLE_HU: "a" with one name, "az" with another', () => {
+    const { buildAccountEmail, buildEmail } = require('../utils/emailTemplates');
+    withInstitution('PTE', 'a', () => {
+        assert.ok(buildAccountEmail('reviewerInvite', 'hu', { url: 'x', programme: 'CS' }).html.includes('Meghívó a PTE Kreditátviteli rendszerébe'));
+        assert.ok(buildEmail('withdrawn', 'hu', { name: 'Anna', course: 'C1' }).html.includes('Ugyanarra a PTE-kurzusra'));
+    });
+    withInstitution('ELTE', 'az', () => {
+        assert.ok(buildAccountEmail('reviewerInvite', 'hu', { url: 'x', programme: 'CS' }).html.includes('Meghívó az ELTE Kreditátviteli rendszerébe'));
+        assert.ok(buildEmail('withdrawn', 'hu', { name: 'Anna', course: 'C1' }).html.includes('Ugyanarra az ELTE-kurzusra'));
+        // German and English have no article to change
+        assert.ok(buildAccountEmail('reviewerInvite', 'de', { url: 'x', programme: 'CS' }).html.includes('Einladung zum ELTE-Kreditübertragungssystem'));
+    });
+});
+
+test('the name is HTML-escaped in the body and plain in the subject', () => {
+    const { buildAccountEmail } = require('../utils/emailTemplates');
+    withInstitution('A&B', 'az', () => {
+        const { subject, html } = buildAccountEmail('resetPassword', 'en', { url: 'x', minutes: 30 });
+        assert.ok(subject.includes('A&B Credit Transfer'));
+        assert.ok(html.includes('A&amp;B Credit Transfer') && !html.includes('A&B '));
+    });
+});
