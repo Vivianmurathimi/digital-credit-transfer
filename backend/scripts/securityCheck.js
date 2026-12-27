@@ -4292,6 +4292,16 @@ const run = async () => {
     report(countries.status === 200 && Array.isArray(countries.body?.countries) && ['HU', 'AT', 'XK'].every((c) => countries.body.countries.includes(c))
         && countries.body.countries.every((c) => /^[A-Z]{2}$/.test(c)),
         'Country list is public, ISO codes only', `${countries.status}, ${countries.body?.countries?.length ?? 0} codes`);
+    // The institution (config/institution.js): the frontend loads it before the first page, so it is
+    // public; it gives the short name and the Hungarian article from .env and nothing else
+    const institution = await call('GET', 'settings/institution');
+    const named = institution.body?.institution;
+    report(institution.status === 200 && institution.body?.success === true && named
+        && Object.keys(institution.body).sort().join() === 'institution,success'
+        && Object.keys(named).sort().join() === 'articleHu,shortName'
+        && named.shortName === process.env.INSTITUTION_SHORT_NAME && named.articleHu === process.env.INSTITUTION_ARTICLE_HU,
+        'Institution setting is public: only shortName and articleHu, as in .env', `${institution.status}, ${JSON.stringify(named)}`);
+    await expect('Institution setting ignores a stale token', call('GET', 'settings/institution', { token: expiredToken(d.studentA) }), 200);
     // Student registrations below are all refused before anything is saved (no account, no email).
     // User management Group 1: only the Neptun code, email and password are read; the Neptun code
     // AND the email must be on the same roster row(s), and a refusal never says which one was wrong.
