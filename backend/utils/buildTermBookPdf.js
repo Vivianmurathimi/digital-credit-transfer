@@ -3,6 +3,7 @@ const path = require('path');
 const PDFDocument = require('pdfkit');
 const fetchEvidence = require('./fetchEvidence');
 const { BRAND_COLORS } = require('./brandColors');
+const { institutionName } = require('../config/institution');
 
 // --- Layout -------------------------------------------------------------
 const MM = 72 / 25.4;               // PDF points per millimetre
@@ -109,7 +110,7 @@ const drawCover = (doc, data) => {
     doc.y = MARGIN + 60;
     doc.font('Bold').fontSize(26).fillColor(COLORS.brand).text('Credit Transfer Archive', MARGIN, doc.y, { align: 'center' });
     doc.moveDown(0.3);
-    doc.font('Body').fontSize(13).fillColor(COLORS.muted).text('PTE Credit Transfer System', { align: 'center' });
+    doc.font('Body').fontSize(13).fillColor(COLORS.muted).text(`${institutionName()} Credit Transfer System`, { align: 'center' });
     doc.moveDown(2.5);
 
     doc.font('Bold').fontSize(14).fillColor(COLORS.text).text(`Semester: ${data.label ? `${data.label} (${data.from} – ${data.to})` : `${data.from} – ${data.to}`}`, { align: 'center' });
@@ -242,7 +243,7 @@ const drawApplication = (doc, app, evidenceResults, studentCopy = false) => {
         doc.moveDown(0.3);
     });
 
-    heading(doc, 'Target PTE courses');
+    heading(doc, `Target ${institutionName()} courses`);
     doc.font('Body').fontSize(10).fillColor(COLORS.text);
     if (app.pteCourses.length === 0) doc.text('—', MARGIN);
     app.pteCourses.forEach((name) => doc.text(`• ${name}`, MARGIN));
@@ -289,7 +290,7 @@ const drawHeadersAndFooters = (doc, data, pageApps = {}) => {
         doc.switchToPage(i);
         doc.font('Body').fontSize(8).fillColor(COLORS.muted);
         const where = data.label || (data.from ? `${data.from} – ${data.to}` : 'no semester');
-        writeInMargin(doc, `${data.interim ? 'INTERIM – not final · ' : ''}PTE Credit Transfer Archive · Semester ${where}`, HEADER_Y, { align: 'right' });
+        writeInMargin(doc, `${data.interim ? 'INTERIM – not final · ' : ''}${institutionName()} Credit Transfer Archive · Semester ${where}`, HEADER_Y, { align: 'right' });
         const app = pageApps[i];
         if (app) {
             doc.font('Bold').fontSize(7.5).fillColor(statusColor(app.status));
@@ -316,7 +317,7 @@ const buildTermBookPdf = (data) => new Promise((resolve, reject) => {
         bufferPages: true, // needed to go back and fill in the index, headers and footers
         info: {
             Title: data.single && data.applications[0] ? `Credit transfer application #${data.applications[0].id}` : `Credit Transfer Archive ${data.label || `${data.from} – ${data.to}`}`,
-            Author: 'PTE Credit Transfer System',
+            Author: `${institutionName()} Credit Transfer System`,
             CreationDate: data.generatedAt,
         },
     });
