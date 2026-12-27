@@ -9,6 +9,8 @@
  * 4. No hard-coded English on any screen (student, reviewer, admin): visible text,
  *    alert()/confirm(), aria-label, title, placeholder and alt must come from the locale files.
  * 5. Every student email template exists in HU, EN and DE with the same parts.
+ * 6. No text names a fixed institution ("PTE"): the name comes from backend .env through
+ *    {{institution}} (and {{institutionArticle}} in Hungarian), see src/institution.js.
  *
  * Needs no server or database. Exits with 1 when anything is found.
  */
@@ -51,8 +53,14 @@ for (const key of allKeys) {
 }
 
 // 2. Placeholders
-const placeholders = (text) => [...String(text).matchAll(/\{\{\s*([\w.]+)[^}]*\}\}/g)].map((m) => m[1]).sort().join(',');
+// {{institution}} and {{institutionArticle}} are filled in for every text (src/institution.js), from
+// backend .env. The article ("a"/"az" before the name) is Hungarian grammar: only in hu, not compared.
+const HU_ONLY = new Set(['institutionArticle']);
+const placeholders = (text) => [...String(text).matchAll(/\{\{\s*([\w.]+)[^}]*\}\}/g)].map((m) => m[1]).filter((p) => !HU_ONLY.has(p)).sort().join(',');
 for (const key of allKeys) {
+    for (const lang of LANGUAGES.filter((l) => l !== 'hu')) {
+        if (/\{\{\s*institutionArticle\b/.test(String(locales[lang][key] ?? ''))) problem('Placeholders', `${key}: {{institutionArticle}} is Hungarian only (${lang})`);
+    }
     const sets = LANGUAGES.filter((lang) => key in locales[lang]).map((lang) => [lang, placeholders(locales[lang][key])]);
     if (new Set(sets.map(([, p]) => p)).size > 1) problem('Placeholders', `${key}: ${sets.map(([lang, p]) => `${lang} {${p}}`).join(' / ')}`);
 }
@@ -118,11 +126,18 @@ for (const [name, table] of Object.entries(emails.translatedTables || {})) {
 }
 if (!emails.translatedTables) problem('Emails', 'backend/utils/emailTemplates.js exports no translatedTables to compare');
 
+// 6. The institution's name is a setting, never written into a text
+for (const lang of LANGUAGES) {
+    for (const [key, text] of Object.entries(locales[lang])) {
+        if (/\bPTE\b/.test(String(text))) problem('Institution', `${lang} ${key}: a fixed "PTE", use {{institution}}`);
+    }
+}
+
 const counts = { keys: allKeys.length, files: STUDENT_FILES.length };
 if (problems.length) {
     problems.forEach((p) => console.log(`FAIL  ${p}`));
     console.log(`\n${problems.length} problem(s) in ${counts.keys} keys and ${counts.files} screen files`);
     process.exit(1);
 }
-console.log(`All translations complete: ${counts.keys} keys in EN/HU/DE with matching placeholders, none unused, no hard-coded English in ${counts.files} screen files, emails in HU/EN/DE`);
+console.log(`All translations complete: ${counts.keys} keys in EN/HU/DE with matching placeholders, none unused, no fixed institution name, no hard-coded English in ${counts.files} screen files, emails in HU/EN/DE`);
 console.log(`(checked from ${relative(process.cwd(), SRC)})`);

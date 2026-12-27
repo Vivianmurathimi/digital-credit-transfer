@@ -64,3 +64,22 @@ test("one application's PDF: no cover, no index, every page with the decision li
     assert.equal(decisionLinePages, pages, 'every page has the decision line');
     assert.equal(pageCount(buffer), pages);
 });
+
+// The institution brief: the book names the installation's institution from the setting (config/institution.js)
+test('the PDF names the institution from INSTITUTION_SHORT_NAME (the Author field), never a fixed "PTE"', async () => {
+    const saved = process.env.INSTITUTION_SHORT_NAME;
+    process.env.INSTITUTION_SHORT_NAME = 'TESTU';
+    try {
+        const { buffer } = await buildTermBookPdf({
+            from: '2097-03-01', to: '2097-06-30', label: 'Test semester', generatedAt: new Date(), total: 1,
+            totals: { pending: 0, needs_info: 0, approved: 1, rejected: 0, withdrawn: 0 },
+            applications: [application(1)],
+        });
+        const raw = buffer.toString('latin1');
+        assert.match(raw, /\/Author \d+ 0 R/, 'the Author is set');
+        assert.ok(raw.includes('(TESTU Credit Transfer System)'), 'the Author names the institution');
+        assert.ok(!raw.includes('PTE Credit Transfer'), 'no fixed "PTE"');
+    } finally {
+        if (saved === undefined) delete process.env.INSTITUTION_SHORT_NAME; else process.env.INSTITUTION_SHORT_NAME = saved;
+    }
+});

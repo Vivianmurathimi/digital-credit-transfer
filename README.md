@@ -37,6 +37,27 @@ From `frontend` (first time `npm install`): `npm start` (http://localhost:3000).
 
 Only one backend can use the port at a time: stop `node server.js` before `npm run demo:start`, and the other way round.
 
+## The institution's name
+
+The app, the emails and the PDF book name the institution from two settings in `backend/.env`:
+
+```
+INSTITUTION_SHORT_NAME=PTE    # the short name in the texts ("PTE Credit Transfer", "PTE course")
+INSTITUTION_ARTICLE_HU=a      # the Hungarian article before it: "a" (a PTE) or "az" (az ELTE)
+```
+
+Both are required. Without them, or with a wrong value, the backend does not start and says which
+line is missing or wrong. Use the article for how the name is pronounced in Hungarian: `az` before a
+vowel sound (az ELTE, az SZTE), `a` otherwise (a PTE, a BME). The name may be up to 30 characters,
+without angle brackets, double quotes, backticks, backslashes or line breaks.
+
+**Every existing `backend/.env` needs both lines**, on every computer you work on (a new `.env`
+copied from `.env.example` already has them). Add them by hand to an older one, or the backend
+won't start.
+
+The frontend reads them from the backend at start (`GET /api/settings/institution`, public). If it
+can't reach the backend, it shows "Cannot connect to the server" with a "Try again" button.
+
 ## Your data: volumes, backup and restore
 
 The database and the uploaded files live in two Docker volumes (`credit_db_data` and

@@ -20,10 +20,11 @@ const {
     validateApplicationForm, filesWithPaths, syllabusReasons, syllabusNote, missingSyllabi, BLOCKING_STATUSES, normalizeCourseCode,
     checkNote, normalizeNote,
 } = require('../utils/applicationForm');
+const { institutionName } = require('../config/institution');
 
 // The database refused a second active application for the same PTE course (migration 005)
 const isDuplicateApplication = (err) => err.code === '23505' && err.constraint === 'applications_one_active_per_course';
-const alreadyApplied = (res) => sendError(res, 409, 'ALREADY_APPLIED', 'There is already an active or approved application for this PTE course', { field: 'target_course_ids' });
+const alreadyApplied = (res) => sendError(res, 409, 'ALREADY_APPLIED', `There is already an active or approved application for this ${institutionName()} course`, { field: 'target_course_ids' });
 
 
 // The statuses a reviewer or the superadmin may set, and when: utils/decisions.js (reviewer Group 6).

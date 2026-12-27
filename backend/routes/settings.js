@@ -5,6 +5,7 @@ const verifyToken = require('../middleware/verifyToken');
 const sendError = require('../utils/sendError');
 const { periodFor, publicPeriod } = require('../utils/applicationPeriod');
 const { studentStanding } = require('../utils/roster');
+const { checkInstitution } = require('../config/institution');
 
 // The application period as the caller sees it (admin round Group 5). The old admin toggle
 // (PUT /toggle, system_settings) is gone: the active semester's dates, Close now, Reopen until
@@ -42,6 +43,18 @@ router.get('/period', async (req, res) => {
     } catch (err) {
         console.error('❌ Public period error:', err.message);
         sendError(res, 500, 'SERVER_ERROR', 'Failed to fetch the application period');
+    }
+});
+
+// GET /api/settings/institution: public (the app needs it before anyone logs in, for its texts).
+// Only the institution's short name and its Hungarian article (backend/.env, config/institution.js).
+router.get('/institution', (req, res) => {
+    try {
+        const { shortName, articleHu } = checkInstitution();
+        res.json({ success: true, institution: { shortName, articleHu } });
+    } catch (err) {
+        console.error('❌ Institution setting error:', err.message);
+        sendError(res, 500, 'SERVER_ERROR', 'The institution is not configured');
     }
 });
 
