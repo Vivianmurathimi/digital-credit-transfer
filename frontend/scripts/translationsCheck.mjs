@@ -51,8 +51,14 @@ for (const key of allKeys) {
 }
 
 // 2. Placeholders
-const placeholders = (text) => [...String(text).matchAll(/\{\{\s*([\w.]+)[^}]*\}\}/g)].map((m) => m[1]).sort().join(',');
+// {{institution}} and {{institutionArticle}} are filled in for every text (src/institution.js), from
+// backend .env. The article ("a"/"az" before the name) is Hungarian grammar: only in hu, not compared.
+const HU_ONLY = new Set(['institutionArticle']);
+const placeholders = (text) => [...String(text).matchAll(/\{\{\s*([\w.]+)[^}]*\}\}/g)].map((m) => m[1]).filter((p) => !HU_ONLY.has(p)).sort().join(',');
 for (const key of allKeys) {
+    for (const lang of LANGUAGES.filter((l) => l !== 'hu')) {
+        if (/\{\{\s*institutionArticle\b/.test(String(locales[lang][key] ?? ''))) problem('Placeholders', `${key}: {{institutionArticle}} is Hungarian only (${lang})`);
+    }
     const sets = LANGUAGES.filter((lang) => key in locales[lang]).map((lang) => [lang, placeholders(locales[lang][key])]);
     if (new Set(sets.map(([, p]) => p)).size > 1) problem('Placeholders', `${key}: ${sets.map(([lang, p]) => `${lang} {${p}}`).join(' / ')}`);
 }

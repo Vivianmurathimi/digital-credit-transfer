@@ -110,7 +110,7 @@ const ApplicationDetails = ({ appId, onDecide, readOnly = false, url = null, pdf
                                 {t('reviewer_details_course_line', { credits: formatCredits(course.credits), system: creditSystemName(course), grade: course.grade || '—' })}
                             </div>
                             {institutions[course.institution] && (
-                                <div style={muted}>{t('reviewer_details_institution', { institution: institutionLabel(institutions[course.institution]) })}</div>
+                                <div style={muted}>{t('reviewer_details_institution', { partner: institutionLabel(institutions[course.institution]) })}</div>
                             )}
                             <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
                                 {course.file
