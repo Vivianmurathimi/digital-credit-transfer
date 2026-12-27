@@ -1,12 +1,14 @@
 const nodemailer = require('nodemailer');
+const { institutionName } = require('../config/institution');
 
 // Sender shown in the emails: EMAIL_FROM in backend/.env. Must be an address the SMTP account may
 // send from, or the mail server may reject the message. No real domain is written in the code
 // (admin round Group 3): without EMAIL_FROM the reserved name "localhost" is used, which a
-// testing inbox such as Mailtrap accepts but a real mail server will not.
-const EMAIL_FROM = process.env.EMAIL_FROM || '"PTE Credit Transfer" <noreply@localhost>';
+// testing inbox such as Mailpit accepts but a real mail server will not. The default sender name
+// comes from INSTITUTION_SHORT_NAME (config/institution.js).
+const emailFrom = () => process.env.EMAIL_FROM || `"${institutionName()} Credit Transfer" <noreply@localhost>`;
 if (!process.env.EMAIL_FROM && process.env.NODE_ENV !== 'test') {
-    console.warn('⚠️  EMAIL_FROM is not set in backend/.env: emails are sent from noreply@localhost (fine for Mailtrap, not for real mail).');
+    console.warn('⚠️  EMAIL_FROM is not set in backend/.env: emails are sent from noreply@localhost (fine for Mailpit, not for real mail).');
 }
 
 const sendEmail = async ({ email, subject, html }) => {
@@ -22,7 +24,7 @@ const sendEmail = async ({ email, subject, html }) => {
         });
 
         await transporter.sendMail({
-            from: EMAIL_FROM,
+            from: emailFrom(),
             to: email,
             subject,
             html

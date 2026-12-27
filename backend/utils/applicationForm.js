@@ -1,4 +1,6 @@
 const { isCountryCode } = require('./countries');
+// This installation's institution (e.g. PTE), not the student's other universities ('institutions' below)
+const { institutionName: ourInstitution } = require('../config/institution');
 
 // Checks the institutions and fulfilled courses of a submitted application (Group 4).
 // Every problem is collected with its field path (e.g. 'fulfilled_courses[1].credits'),
@@ -167,7 +169,7 @@ const validateApplicationForm = (body) => {
         if (ids.length >= 1 && ids.length <= LIMITS.targetCourses) targetCourseIds = ids;
     }
     if (!targetCourseIds) {
-        add('target_course_ids', 'INVALID_TARGET_COURSES', 'Choose one PTE course');
+        add('target_course_ids', 'INVALID_TARGET_COURSES', `Choose one ${ourInstitution()} course`);
     }
 
     // Keep errors in form order: institutions, course rows, target course, note
@@ -186,10 +188,11 @@ const filesWithPaths = (institutions, fulfilledCourses) => [
 
 // --- Syllabus rule: when the reviewer needs a syllabus for every fulfilled course ---
 // The browser shows the same reasons (frontend/src/applicationForm.js); check:form-rules compares them.
+// (functions: the institution's name is read when the note is written, config/institution.js)
 const SYLLABUS_REASON_TEXT = {
-    CREDIT_GAP: 'credits are lower than those of the target PTE course',
-    CREDIT_SYSTEMS: 'credits cannot be compared automatically (different credit systems)',
-    COMBINED_COURSES: 'more than one completed course is combined for this PTE course',
+    CREDIT_GAP: () => `credits are lower than those of the target ${ourInstitution()} course`,
+    CREDIT_SYSTEMS: () => 'credits cannot be compared automatically (different credit systems)',
+    COMBINED_COURSES: () => `more than one completed course is combined for this ${ourInstitution()} course`,
 };
 
 /**
@@ -211,7 +214,7 @@ const syllabusReasons = (rows, targetCredits) => {
 
 // The English note for the reviewer and the term book ('' when no syllabus is needed)
 const syllabusNote = (reasons) => (reasons.length
-    ? `Syllabus required: ${reasons.map((code) => SYLLABUS_REASON_TEXT[code]).join('; ')}.`
+    ? `Syllabus required: ${reasons.map((code) => SYLLABUS_REASON_TEXT[code]()).join('; ')}.`
     : '');
 
 // One error per fulfilled course without a syllabus
