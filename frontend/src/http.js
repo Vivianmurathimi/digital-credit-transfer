@@ -39,9 +39,11 @@ const http = ky.create({
             },
         ],
 
-        // 401 -> log out (except a wrong password); 403 FORBIDDEN_ROLE -> "not allowed" banner
+        // 401 -> log out (except a wrong password); 403 FORBIDDEN_ROLE -> "not allowed" banner.
+        // Not for POST /logout itself: logout.js logs out in its own way, whatever the answer
         afterResponse: [
-            async ({ response }) => {
+            async ({ request, response }) => {
+                if (new URL(request.url).pathname.endsWith('/api/logout')) return;
                 if (response.status === 401 || response.status === 403) {
                     handleAuthFailure(response.status, await readErrorCode(response));
                 }
