@@ -77,6 +77,33 @@ This line is required: **every existing `backend/.env` needs it**, on every comp
 - **A reactivated reviewer or admin logs in again**: deactivation ended their sessions, and they
   stay ended.
 
+## Unused uploads
+
+A file is stored as soon as the student chooses it. Once a day the backend deletes evidence files that
+no submitted application and no draft names, when they were uploaded long enough ago (migration 035).
+A file in use is never deleted, however old; the term books are never touched. Each deletion is
+recorded in `deleted_files` (not the file itself). The details and the tests are under "Unused uploads"
+in [docs/SECURITY_TESTS.md](docs/SECURITY_TESTS.md).
+
+```
+UNUSED_FILE_MIN_AGE_DAYS=30              # an unused file is deleted only this many days after its upload
+DELETED_FILE_RECORD_RETENTION_DAYS=365   # the record of a deletion is removed this many days later
+```
+
+Both lines are required: **every existing `backend/.env` needs them**, on every computer you work on
+(a new `.env` copied from `.env.example` already has them), or the backend won't start. Then run
+`npm run migrate`.
+
+To see what would be deleted, from `backend`:
+
+```bash
+npm run files:cleanup -- --dry-run   # only reports: how many files, their size, the oldest
+npm run files:cleanup                # the same report, then asks (type yes) before deleting
+```
+
+Run it against the database these files belong to, never a copy: a copy shares the real files.
+`npm run jobs:run -- --now=...` skips the files for the same reason.
+
 ## Your data: volumes, backup and restore
 
 The database and the uploaded files live in two Docker volumes (`credit_db_data` and
@@ -182,7 +209,7 @@ password. After that, admins invite each other from the dashboard.
 
 ## Checks
 
-From `backend`: `npm test`, `npm run security-check` (with the backend running), `npm run check:domains`.
+From `backend`: `npm test` (needs PostgreSQL and MinIO running), `npm run security-check` (with the backend running), `npm run check:domains`, `npm run files:cleanup -- --dry-run`.
 From `frontend`: `npm run check:translations`, `npm run check:missing-keys`, `npm run check:contrast`, `npm run check:form-rules`,
 `npm run check:reviewer-list`, `npm run check:admin-menu`, `CI=true npm test`, `npm run build`.
 
