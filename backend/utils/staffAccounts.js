@@ -17,6 +17,7 @@
 // ON DELETE SET NULL in the database, so a real delete would silently empty "who did it".
 
 const { lockProgrammes, endLink } = require('./reviewers');
+const { endAllLoginSessions, END_REASONS } = require('./loginSessions');
 
 const STAFF_ROLES = ['reviewer', 'committee', 'superadmin'];
 
@@ -129,6 +130,8 @@ const deleteAccount = async (client, { userId, actorId }) => {
              WHERE id = $1`,
             [userId, deletedEmail(userId)]
         );
+        // Hidden, not deleted, so the foreign key doesn't remove the sessions: they end here
+        await endAllLoginSessions(client, userId, END_REASONS.DEACTIVATED);
         return { outcome: 'hidden', lostMain, unassigned };
     }
     // The invite they accepted goes with them (its programmes cascade): the foreign key would empty

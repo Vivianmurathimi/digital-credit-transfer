@@ -2,7 +2,8 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const { signSessionToken } = require('../config/jwt');
-const { createLoginSession } = require('../utils/loginSessions');
+const { createLoginSession, endLoginSession, endAllLoginSessions, END_REASONS } = require('../utils/loginSessions');
+const inTransaction = require('../utils/transaction');
 const verifyToken = require('../middleware/verifyToken');
 const pool = require('../db');
 const crypto = require('crypto'); 
@@ -313,6 +314,25 @@ router.post('/refresh-token', verifyToken, (req, res) => {
     res.json({ success: true, token, role: req.user.role });
 });
 
+// --- LOGOUT ROUTE ---
+// Ends this login session on the server (migration 034): the token, and every token refreshed from
+// it, is refused from now on. Other logins of the same user (another browser) stay open. While the
+// admin acts as someone, the session is the admin's own: logging out ends the acting token too, and
+// the open acting session is closed in its log. Only with a valid token: an expired one can't log
+// out (the frontend logs out just before the token runs out; a missed one ends after 8 hours).
+router.post('/logout', verifyToken, async (req, res) => {
+    try {
+        await inTransaction(async (client) => {
+            await endLoginSession(client, req.sessionId, END_REASONS.LOGOUT);
+            await client.query('UPDATE acting_sessions SET ended_at = now() WHERE admin_id = $1 AND ended_at IS NULL', [req.actor.id]);
+        });
+        res.json({ success: true });
+    } catch (err) {
+        console.error('Logout error:', err.message);
+        sendError(res, 500, 'SERVER_ERROR', 'Could not log out');
+    }
+});
+
 // --- FORGOT PASSWORD ROUTE ---
 const FORGOT_PASSWORD_MESSAGE = 'If that email exists, a reset link has been sent.';
 
@@ -435,11 +455,20 @@ router.post('/reset-password/:token', async (req, res) => {
         const salt = await bcrypt.genSalt(10);
         const hashedPassword = await bcrypt.hash(newPassword, salt);
 
-        // 3. Update password and clear the reset tokens
-        await pool.query(
-            'UPDATE users SET password = $1, reset_password_token = NULL, reset_password_expires = NULL WHERE id = $2',
-            [hashedPassword, user.id]
-        );
+        // 3. Update password and clear the reset tokens, and end every login session of the user
+        //    (another browser, a copied token) in the same transaction: all of it or none of it.
+        //    The link is matched again, so two uses of it at the same moment can't both work.
+        const changed = await inTransaction(async (client) => {
+            const { rowCount } = await client.query(
+                `UPDATE users SET password = $1, reset_password_token = NULL, reset_password_expires = NULL
+                 WHERE id = $2 AND reset_password_token = $3`,
+                [hashedPassword, user.id, hashToken(token)]
+            );
+            if (rowCount === 0) return false;
+            await endAllLoginSessions(client, user.id, END_REASONS.PASSWORD_RESET);
+            return true;
+        });
+        if (!changed) return sendError(res, 400, 'INVALID_RESET_LINK', 'Password reset link is invalid or has expired');
         // 4. "Forgot password" is the way out of a login lock: the email may log in at once
         await clearLoginFailures(normalizeEmail(user.email));
 
