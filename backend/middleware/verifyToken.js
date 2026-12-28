@@ -1,5 +1,6 @@
 const pool = require('../db');
-const { verifySessionToken, isSessionTooOld, MAX_ACTING_SECONDS } = require('../config/jwt');
+const { verifySessionToken, isSessionTooOld, MAX_ACTING_SECONDS, MAX_SESSION_SECONDS } = require('../config/jwt');
+const { isSessionId } = require('../utils/loginSessions');
 const sendError = require('../utils/sendError');
 const { visibleProgrammeIds, committeeProgrammeIds } = require('../utils/reviewers');
 
@@ -56,9 +57,19 @@ async function verifyToken(req, res, next) {
     }
 
     // 4. Re-check the user in the database, so a deleted user is refused and a
-    //    role change by the admin takes effect immediately (not when the token expires)
+    //    role change by the admin takes effect immediately (not when the token expires).
+    //    The same query reads the login session (migration 034) named by the token's sid.
+    //    A sid that isn't a session id (or none: tokens from before 034) matches no row.
     try {
-        const result = await pool.query('SELECT id, role, deactivated_at FROM users WHERE id = $1', [decoded.id]);
+        const result = await pool.query(
+            `SELECT u.id, u.role, u.deactivated_at,
+                    s.user_id AS session_user_id, s.ended_at AS session_ended_at,
+                    floor(extract(epoch FROM s.started_at))::bigint AS session_started_at,
+                    s.started_at < now() - make_interval(secs => $3) AS session_too_old
+             FROM users u LEFT JOIN login_sessions s ON s.id = $2::uuid
+             WHERE u.id = $1`,
+            [decoded.id, isSessionId(decoded.sid) ? decoded.sid : null, MAX_SESSION_SECONDS]
+        );
         if (result.rows.length === 0) {
             return sendError(res, 401, 'ACCOUNT_GONE', 'Account no longer exists');
         }
@@ -73,6 +84,18 @@ async function verifyToken(req, res, next) {
                 : sendError(res, 401, 'ACCOUNT_DEACTIVATED', 'This account has been deactivated');
         }
 
+        // The login session: it must exist, be open, and be this user's own, or, for an acting
+        // token, the acting admin's (the admin's session carries on while acting, so logging out
+        // ends the acting token too). Checked after the account, so a removed reviewer or a
+        // deactivated admin still sees why. The 8-hour limit counts from the row's start.
+        const sessionOwner = decoded.acting ? decoded.acting.actorId : user.id;
+        if (user.session_user_id == null || user.session_ended_at || user.session_user_id !== sessionOwner) {
+            return sendError(res, 401, 'SESSION_ENDED', 'Your session has ended. Please log in again.');
+        }
+        if (user.session_too_old) {
+            return sendError(res, 401, 'SESSION_TOO_OLD', 'Session expired, please log in again');
+        }
+
         // 5. Only id, the CURRENT role and, for a reviewer, the programmes they may see NOW are
         //    passed on to the routes (staff_programmes, read on every request: round 2 Group 1).
         //    programmeIds limits what a reviewer can see (utils/reviewers.js).
@@ -81,7 +104,10 @@ async function verifyToken(req, res, next) {
         // Committee access (round 2 Group 2): from the current committee links, for a committee
         // member and for a reviewer who also sits on a committee
         if (user.role === 'reviewer' || user.role === 'committee') req.user.committeeProgrammeIds = await committeeProgrammeIds(pool, user.id);
-        req.sessionStart = decoded.sessionStart ?? decoded.iat; // used by the refresh route
+        // The login session, for the refresh, acting and logout routes: its id and start (seconds,
+        // from the database, so a refreshed token always carries the real login time)
+        req.sessionId = decoded.sid;
+        req.sessionStart = Number(user.session_started_at);
 
         // 6. Who really acts. Normally the user themselves. While the superadmin acts as a student
         //    or reviewer (admin round Group 1), req.user is that person (so every route works for

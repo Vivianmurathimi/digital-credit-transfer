@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
 const { signSessionToken } = require('../config/jwt');
+const { createLoginSession } = require('../utils/loginSessions');
 const verifyToken = require('../middleware/verifyToken');
 const pool = require('../db');
 const crypto = require('crypto'); 
@@ -288,9 +289,12 @@ router.post('/login', async (req, res) => {
                 : sendError(res, 403, 'ACCOUNT_DEACTIVATED', 'This account has been deactivated');
         }
 
-        // 30-minute token, renewed by /refresh-token while the user is active
-        const token = signSessionToken(user);
-        
+        // A login session on the server (migration 034), so it can be ended (logout, password
+        // reset, deactivation); the 30-minute token carries its id and is renewed by
+        // /refresh-token while the user is active
+        const session = await createLoginSession(pool, user.id);
+        const token = signSessionToken(user, { sid: session.id, sessionStart: session.startedAt });
+
         res.json({ success: true, token, role: user.role });
     } catch (err) {
         console.error(err.message);
@@ -301,10 +305,11 @@ router.post('/login', async (req, res) => {
 // --- REFRESH TOKEN ROUTE ---
 // Called by the frontend while the user is active, to replace a token before it expires.
 // verifyToken has already checked the token and re-read the user's current role.
-// The original login time is kept, so a session still ends 8 hours after login.
+// The same login session and its original login time are kept, so a session still ends 8 hours
+// after login and can still be ended by the server.
 // An acting session (admin round Group 1) stays an acting session: its claims are carried over.
 router.post('/refresh-token', verifyToken, (req, res) => {
-    const token = signSessionToken(req.user, req.sessionStart, req.acting);
+    const token = signSessionToken(req.user, { sid: req.sessionId, sessionStart: req.sessionStart, acting: req.acting });
     res.json({ success: true, token, role: req.user.role });
 });
 
