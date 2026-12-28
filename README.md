@@ -210,7 +210,8 @@ password. After that, admins invite each other from the dashboard.
 ## Checks
 
 From `backend`: `npm test` (needs PostgreSQL and MinIO running), `npm run security-check` (with the backend running), `npm run check:domains`, `npm run files:cleanup -- --dry-run`.
-From `frontend`: `npm run check:translations`, `npm run check:missing-keys`, `npm run check:contrast`, `npm run check:form-rules`,
+From `frontend`: `npm run lint` (ESLint over `src` and `scripts`, including the `.mjs` check scripts; 0 errors and
+0 warnings expected), `npm run check:translations`, `npm run check:missing-keys`, `npm run check:contrast`, `npm run check:form-rules`,
 `npm run check:reviewer-list`, `npm run check:admin-menu`, `CI=true npm test`, `npm run build`.
 
 Colours: the app's colours live only in `frontend/src/theme/theme.css` (`check:contrast` refuses a colour

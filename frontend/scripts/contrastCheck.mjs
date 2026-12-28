@@ -9,7 +9,7 @@
  *    comments are allowed to contain colour values.)
  * The app has a light theme only. Needs no server or browser. Exits with 1 when anything fails.
  */
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -91,7 +91,6 @@ for (const [text, background, where] of PAIRS) {
 }
 
 // --- no colour written in any source file (src/theme/ excepted) ---
-import { readdirSync } from 'node:fs';
 const sourceFiles = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const full = join(dir, e.name);
     if (e.isDirectory()) return e.name === 'theme' || e.name === 'locales' ? [] : sourceFiles(full);
@@ -101,13 +100,14 @@ const FILES = sourceFiles(SRC);
 // #hex, rgb()/hsl() with numbers, and named colours as values; pdf-lib's rgb(paper.r, ...) with theme values is fine
 const HARD_CODED = /#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?(?:[0-9a-fA-F]{2})?\b|\brgba?\(\s*[\d.]|\bhsla?\(\s*[\d.]|['"`](white|black|red|green|blue|orange|yellow|grey|gray|purple|navy|teal|pink)['"`]|solid (white|black|red|green|blue|orange|yellow|grey|gray)\b/;
 for (const file of FILES) {
-    readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
-        const code = line.replace(/\/\/.*$/, '').replace(/\/\*.*?\*\//g, '').trim();
+    const lines = readFileSync(file, 'utf8').split('\n');
+    for (let i = 0; i < lines.length; i += 1) {
+        const code = lines[i].replace(/\/\/.*$/, '').replace(/\/\*.*?\*\//g, '').trim();
         if (code && !code.startsWith('*') && HARD_CODED.test(code)) {
             failed += 1;
-            console.log(`FAIL  colour written in ${file.slice(SRC.length + 1)}:${i + 1}: ${line.trim().slice(0, 100)}`);
+            console.log(`FAIL  colour written in ${file.slice(SRC.length + 1)}:${i + 1}: ${lines[i].trim().slice(0, 100)}`);
         }
-    });
+    }
 }
 
 console.log(failed ? `\n${failed} problem(s)` : `\nAll colour checks passed: ${PAIRS.length} text pairs at least ${AA}:1, ${SHAPES.length} chart colours at least ${GRAPHICS}:1, no colour written in ${FILES.length} source files`);

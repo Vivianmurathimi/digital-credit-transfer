@@ -105,7 +105,7 @@ test('Already registered: log in or reset the password', async () => {
 
 const requestPage = () => render(<MemoryRouter><RequestAccess /></MemoryRouter>);
 const fillRequest = async () => {
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Civil Engineering' })).toBeInTheDocument());
+    await screen.findByRole('option', { name: 'Civil Engineering' });
     fireEvent.change(screen.getByLabelText('register_neptun'), { target: { value: 'xyz789' } });
     fireEvent.change(screen.getByLabelText('request_access_name'), { target: { value: 'Nagy Béla' } });
     fireEvent.change(screen.getByLabelText('register_email'), { target: { value: 'bela@students.example' } });
@@ -136,7 +136,7 @@ test('A second open request: the refusal is shown under the field it is about', 
 
 test('Request access: no programme chosen is caught before sending', async () => {
     requestPage();
-    await waitFor(() => expect(screen.getByRole('option', { name: 'Civil Engineering' })).toBeInTheDocument());
+    await screen.findByRole('option', { name: 'Civil Engineering' });
     fireEvent.change(screen.getByLabelText('register_neptun'), { target: { value: 'XYZ789' } });
     fireEvent.click(screen.getByRole('button', { name: 'request_access_button' }));
     expect(await screen.findByText('errors.INVALID_PROGRAMME')).toBeInTheDocument();
