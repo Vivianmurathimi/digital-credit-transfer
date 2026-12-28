@@ -178,3 +178,38 @@ test('the clean-up deletes only old rows: ended past the retention, or ran out p
 test('the clean-up reads LOGIN_SESSION_RETENTION_DAYS when no number is given', async () => {
     await withRetention('abc', () => assert.rejects(() => cleanUpLoginSessions(pool), /whole number/));
 });
+
+test('the clean-up with a given "now" (npm run jobs:run -- --now=...): rows count as old from that moment', async () => {
+    const user = await newUser(5);
+    const s = await createLoginSession(pool, user);
+    await endLoginSession(pool, s.id, END_REASONS.LOGOUT);
+    // Inside a transaction that is rolled back: a moment 31 days ahead would also delete real rows
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        await cleanUpLoginSessions(client, 30, new Date(Date.now() + 29 * DAY * 1000));
+        assert.equal((await client.query('SELECT 1 FROM login_sessions WHERE id = $1', [s.id])).rows.length, 1, 'ended 29 days before that moment: kept');
+        await cleanUpLoginSessions(client, 30, new Date(Date.now() + 31 * DAY * 1000));
+        assert.equal((await client.query('SELECT 1 FROM login_sessions WHERE id = $1', [s.id])).rows.length, 0, 'ended 31 days before that moment: deleted');
+        await client.query('ROLLBACK');
+    } finally {
+        client.release();
+    }
+    assert.equal(await exists(s.id), true, 'nothing changed outside the transaction');
+});
+
+test('the background jobs delete old sessions, except in a run limited to some applications (the tests)', async () => {
+    const { runApplicationJobs, removeOldLoginSessions } = require('../jobs/applicationJobs');
+    const user = await newUser(6);
+    const s = await createLoginSession(pool, user);
+    await endLoginSession(pool, s.id, END_REASONS.LOGOUT);
+    await age(s.id, (sessionRetentionDays() + 1) * DAY);
+    const limited = await runApplicationJobs({
+        notify: async () => {}, remind: async () => {}, alert: async () => {}, only: [], onlyDraftsOf: [],
+    });
+    assert.equal(limited['old login sessions'], 0);
+    assert.equal(await exists(s.id), true, 'a limited run leaves the sessions alone');
+    // The step as the scheduler runs it (every 5 minutes): the database's clock, the setting's days
+    assert.ok(await removeOldLoginSessions({ now: null, only: null }) >= 1);
+    assert.equal(await exists(s.id), false, 'ended longer ago than LOGIN_SESSION_RETENTION_DAYS: deleted');
+});

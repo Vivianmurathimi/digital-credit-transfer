@@ -67,15 +67,16 @@ const endAllLoginSessions = async (db, userId, reason) => {
 /**
  * Deletes old rows: ended ones LOGIN_SESSION_RETENTION_DAYS after they ended, and ones that simply
  * ran out (never ended, past the 8-hour limit) the same number of days after that limit.
- * Open sessions within their 8 hours are never touched.
+ * Open sessions within their 8 hours are never touched. `now` is the database's clock unless
+ * given (npm run jobs:run -- --now=... pretends it is another moment).
  * @returns {Promise<number>} how many rows were deleted
  */
-const cleanUpLoginSessions = async (db = pool, days = sessionRetentionDays()) => {
+const cleanUpLoginSessions = async (db = pool, days = sessionRetentionDays(), now = null) => {
     const { rowCount } = await db.query(
         `DELETE FROM login_sessions
-         WHERE (ended_at IS NOT NULL AND ended_at < now() - make_interval(days => $1))
-            OR (ended_at IS NULL AND started_at < now() - make_interval(secs => $2) - make_interval(days => $1))`,
-        [days, MAX_SESSION_SECONDS]
+         WHERE (ended_at IS NOT NULL AND ended_at < COALESCE($3::timestamptz, now()) - make_interval(days => $1))
+            OR (ended_at IS NULL AND started_at < COALESCE($3::timestamptz, now()) - make_interval(secs => $2) - make_interval(days => $1))`,
+        [days, MAX_SESSION_SECONDS, now]
     );
     return rowCount;
 };
