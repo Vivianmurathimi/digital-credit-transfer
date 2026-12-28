@@ -8,6 +8,7 @@ const inTransaction = require('../utils/transaction');
 const { REVIEW_WARNING_DAYS, COMMITTEE_WARNING_DAYS } = require('../utils/semesters');
 const { cleanUpLoginSessions } = require('../utils/loginSessions');
 const { sessionRetentionDays } = require('../config/sessions');
+const { cleanUpUnusedFiles } = require('../utils/fileCleanup');
 
 // Background steps for applications (Group 9), run regularly by jobs/scheduler.js.
 //
@@ -604,6 +605,33 @@ const removeOldLoginSessions = async ({ now, only }) => (
     only !== null ? 0 : cleanUpLoginSessions(pool, sessionRetentionDays(), now)
 );
 
+/**
+ * Unused evidence files (migration 035, utils/fileCleanup.js): once per Budapest day, at the first run
+ * after midnight. The day's row in file_cleanup_runs is inserted first; a run that finds it does
+ * nothing, so two processes never both clean up (the jobs lock is the first guard). The counts are
+ * saved when the clean-up finishes. If it fails, the day's row stays unfinished and it is tried again
+ * the next day: deleting is never retried in a hurry.
+ * Skipped by a run limited to some applications (the tests), and when `files` is false
+ * (`npm run jobs:run -- --now=...`: a fake time on a database copy must never judge the real bucket).
+ * `cleanUpFiles` is for the tests of this step only.
+ */
+const removeUnusedFiles = async ({ now, only, files = true, cleanUpFiles = cleanUpUnusedFiles }) => {
+    if (only !== null || !files) return 0;
+    const { rows } = await pool.query(
+        `INSERT INTO file_cleanup_runs (day) VALUES (($1::timestamptz AT TIME ZONE 'Europe/Budapest')::date)
+         ON CONFLICT (day) DO NOTHING RETURNING to_char(day, 'YYYY-MM-DD') AS day`,
+        [now]
+    );
+    if (rows.length === 0) return 0; // already done today
+    const result = await cleanUpFiles({ now });
+    await pool.query(
+        'UPDATE file_cleanup_runs SET finished_at = now(), checked = $2, kept = $3, deleted = $4 WHERE day = $1::date',
+        [rows[0].day, result.checked, result.kept, result.deleted]
+    );
+    console.log(`🧹 Unused files (${rows[0].day}): ${result.checked} checked, ${result.kept} kept, ${result.deleted} deleted`);
+    return result.deleted;
+};
+
 const STEPS = [
     ['unsent draft reminders', remindUnsentDrafts],
     ['reviewer daily summaries', sendDailySummaries],
@@ -615,6 +643,7 @@ const STEPS = [
     ['deadline reminders', sendDeadlineReminders],
     ['overdue information requests', rejectOverdueInfoRequests],
     ['old login sessions', removeOldLoginSessions],
+    ['unused files', removeUnusedFiles],
 ];
 
 /**
@@ -624,7 +653,7 @@ const STEPS = [
 const runApplicationJobs = async ({
     now = new Date(), notify = notifyStudent, remind = remindReviewer, alert = alertAdmins, summarize = sendReviewerSummary,
     summarizeCommittee = sendCommitteeSummary, remindCommittee = remindCommitteeMember, alertCommittee = alertAdminsCommittee,
-    only = null, onlyDraftsOf = null, onlyReviewers = null, onlyMembers = null,
+    only = null, onlyDraftsOf = null, onlyReviewers = null, onlyMembers = null, files = true,
 } = {}) => {
     const results = {};
     // A run limited to some applications (the tests) never summarises real reviewers or members: only the named ones
@@ -634,7 +663,7 @@ const runApplicationJobs = async ({
         try {
             results[name] = await step({
                 now, notify, remind, alert, summarize, summarizeCommittee, remindCommittee, alertCommittee,
-                only, onlyDraftsOf, onlyReviewers: reviewers, onlyMembers: members,
+                only, onlyDraftsOf, onlyReviewers: reviewers, onlyMembers: members, files,
             });
             if (results[name] > 0) console.log(`⏱️  Background job, ${name}: ${results[name]}`);
         } catch (err) {
@@ -670,7 +699,7 @@ const withJobsLock = async (work) => {
 };
 
 module.exports = {
-    runApplicationJobs, withJobsLock, JOBS_LOCK_KEY, removeOldLoginSessions, sendDeadlineReminders, rejectOverdueInfoRequests, remindUnsentDrafts,
+    runApplicationJobs, withJobsLock, JOBS_LOCK_KEY, removeOldLoginSessions, removeUnusedFiles, sendDeadlineReminders, rejectOverdueInfoRequests, remindUnsentDrafts,
     remindReviewersBeforeReviewDeadline, remindReviewer, alertReviewDeadlinePassed, alertAdmins, sendDailySummaries, sendReviewerSummary,
     sendCommitteeSummaries, sendCommitteeSummary, remindCommitteeBeforeDeadline, remindCommitteeMember,
     alertCommitteeDeadlinePassed, alertAdminsCommittee,

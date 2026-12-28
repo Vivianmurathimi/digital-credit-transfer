@@ -18,6 +18,9 @@ const minioClient = require('../minio');
 const { EVIDENCE_BUCKET, ARCHIVE_BUCKET } = require('../config/buckets');
 const { removeFixtureCourses, FIXTURE_COURSE_NAME } = require('./fixtureCourses');
 const { cleanUpUnusedFiles, removeOldCleanupRecords, FILE_USE_LOCK_KEY } = require('../utils/fileCleanup');
+const { removeUnusedFiles } = require('../jobs/applicationJobs');
+const path = require('path');
+const { spawnSync } = require('child_process');
 
 const DAY = 24 * 60 * 60 * 1000;
 const MIN_AGE = 30;
@@ -299,4 +302,73 @@ test('old records are removed after the retention days; a limited run never remo
     }
     const limited = await run([name('nothing-here')]);
     assert.equal(limited.recordsRemoved, 0);
+});
+
+// ---------- the daily job step (jobs/applicationJobs.js) ----------
+// A fake clean-up stands in for the real one, so the step never looks at a real file. The days are in
+// 2099 (never a real run's day) and removed at the end.
+const STEP_DAYS = ['2099-03-01', '2099-03-02', '2099-03-03'];
+const dayRow = async (day) => (await pool.query(
+    "SELECT checked, kept, deleted, finished_at FROM file_cleanup_runs WHERE day = $1::date", [day]
+)).rows[0];
+
+test('the job step: once per Budapest day, the counts saved, skipped by limited runs and with a fake time', async () => {
+    try {
+        let calls = 0;
+        const fake = async () => { calls += 1; return { checked: 7, kept: 5, deleted: 2 }; };
+        // 23:30 UTC on 1 March 2099 is already 2 March in Budapest (UTC+1 in winter)
+        const lateEvening = new Date('2099-03-01T23:30:00Z');
+        assert.equal(await removeUnusedFiles({ now: lateEvening, only: null, cleanUpFiles: fake }), 2);
+        assert.equal(calls, 1);
+        const row = await dayRow('2099-03-02');
+        assert.deepEqual({ checked: row.checked, kept: row.kept, deleted: row.deleted }, { checked: 7, kept: 5, deleted: 2 });
+        assert.ok(row.finished_at instanceof Date);
+        assert.equal(await dayRow('2099-03-01'), undefined, 'the Budapest day, not the UTC day');
+
+        // Later the same Budapest day: nothing happens
+        assert.equal(await removeUnusedFiles({ now: new Date('2099-03-02T20:00:00Z'), only: null, cleanUpFiles: fake }), 0);
+        assert.equal(calls, 1);
+
+        // A run limited to some applications (the tests) and a run with files: false (a fake time) never clean up
+        assert.equal(await removeUnusedFiles({ now: new Date('2099-03-03T10:00:00Z'), only: [1], cleanUpFiles: fake }), 0);
+        assert.equal(await removeUnusedFiles({ now: new Date('2099-03-03T10:00:00Z'), only: null, files: false, cleanUpFiles: fake }), 0);
+        assert.equal(calls, 1);
+        assert.equal(await dayRow('2099-03-03'), undefined, 'and leave no row for the day');
+    } finally {
+        await pool.query('DELETE FROM file_cleanup_runs WHERE day = ANY($1::date[])', [STEP_DAYS]);
+    }
+});
+
+test('the job step: a failed clean-up leaves the day unfinished and is not retried that day', async () => {
+    try {
+        let calls = 0;
+        const failing = async () => { calls += 1; throw new Error('storage down (test)'); };
+        const now = new Date('2099-03-01T08:00:00Z');
+        await assert.rejects(removeUnusedFiles({ now, only: null, cleanUpFiles: failing }), /storage down/);
+        const row = await dayRow('2099-03-01');
+        assert.ok(row, 'the day is recorded');
+        assert.equal(row.finished_at, null);
+        assert.equal(row.checked, null);
+        assert.equal(await removeUnusedFiles({ now: new Date('2099-03-01T08:05:00Z'), only: null, cleanUpFiles: failing }), 0);
+        assert.equal(calls, 1, 'tried again the next day, not every 5 minutes');
+    } finally {
+        await pool.query('DELETE FROM file_cleanup_runs WHERE day = ANY($1::date[])', [STEP_DAYS]);
+    }
+});
+
+// ---------- npm run files:cleanup (scripts/fileCleanup.js): its refusals, which touch nothing ----------
+test('npm run files:cleanup refuses unknown options and missing settings before connecting to anything', () => {
+    const script = path.join(__dirname, '..', 'scripts', 'fileCleanup.js');
+    const start = (scriptArgs, env) => spawnSync(process.execPath, [script, ...scriptArgs], {
+        cwd: path.join(__dirname, '..'), env: { ...process.env, ...env }, encoding: 'utf8', timeout: 20000,
+    });
+    const unknownOption = start(['--dryrun'], {});
+    assert.equal(unknownOption.status, 1);
+    assert.match(unknownOption.stderr, /Unknown option\(s\): --dryrun/);
+    const noSetting = start(['--dry-run'], { UNUSED_FILE_MIN_AGE_DAYS: '' });
+    assert.equal(noSetting.status, 1);
+    assert.match(noSetting.stderr, /UNUSED_FILE_MIN_AGE_DAYS is missing/);
+    const badSetting = start(['--dry-run'], { UNUSED_FILE_MIN_AGE_DAYS: '30', DELETED_FILE_RECORD_RETENTION_DAYS: 'a year' });
+    assert.equal(badSetting.status, 1);
+    assert.match(badSetting.stderr, /DELETED_FILE_RECORD_RETENTION_DAYS must be a whole number/);
 });
