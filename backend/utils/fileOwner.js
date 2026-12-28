@@ -7,15 +7,20 @@ const { EVIDENCE_BUCKET } = require('../config/buckets');
  * Who uploaded an evidence file (the uploads route tags every file with the uploader's id).
  * @returns {Promise<{ exists: boolean, ownerId: number | null, contentType?: string, originalName?: string | null }>}
  */
+// The uploader's user id from a file's metadata (statObject's metaData); null when it has none.
+// MinIO returns user metadata without the x-amz-meta- prefix; accept both forms.
+const uploaderIdOf = (metaData = {}) => {
+    const raw = metaData['uploader-id'] ?? metaData['x-amz-meta-uploader-id'];
+    const id = raw ? parseInt(raw, 10) : null;
+    return Number.isNaN(id) ? null : id;
+};
+
 const getFileOwner = async (fileName) => {
     try {
         const stat = await minioClient.statObject(EVIDENCE_BUCKET, fileName);
-        // MinIO returns user metadata without the x-amz-meta- prefix; accept both forms
-        const raw = stat.metaData['uploader-id'] ?? stat.metaData['x-amz-meta-uploader-id'];
-        const ownerId = raw ? parseInt(raw, 10) : null;
         // The name the student chose (files from before Group 5 have none)
         const originalName = decodeFromMetadata(stat.metaData['original-name'] ?? stat.metaData['x-amz-meta-original-name']);
-        return { exists: true, ownerId: Number.isNaN(ownerId) ? null : ownerId, contentType: stat.metaData['content-type'], originalName };
+        return { exists: true, ownerId: uploaderIdOf(stat.metaData), contentType: stat.metaData['content-type'], originalName };
     } catch (err) {
         if (err.code === 'NotFound' || err.code === 'NoSuchKey') return { exists: false, ownerId: null };
         throw err;
@@ -123,5 +128,5 @@ const splitFileList = (value) =>
     String(value || '').split(',').map((name) => name.trim()).filter(Boolean);
 
 module.exports = {
-    getFileOwner, findFilesNotOwnedBy, isFileInProgramme, isFileInCommitteeScope, isFileInUse, filesInUse, FILE_CHECK_BATCH_SIZE, splitFileList,
+    getFileOwner, uploaderIdOf, findFilesNotOwnedBy, isFileInProgramme, isFileInCommitteeScope, isFileInUse, filesInUse, FILE_CHECK_BATCH_SIZE, splitFileList,
 };
