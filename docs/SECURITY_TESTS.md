@@ -13,10 +13,11 @@ This document describes how the access rules of the PTE digital credit transfer 
 - that the "needs info" reply deadline, the reminder and the automatic rejection work exactly once, also with two backend processes and across a clock change (Group 9)
 - that students can only submit inside the current semester's application period with submissions open, that a semester end closes unreviewed applications exactly once, and that a course approved in an earlier semester can't be applied for again (Group 3)
 - that every student-facing text and email exists in English, Hungarian and German, with nothing hard-coded (Group 10)
+- that the server can end a login session: logout, a password reset and a deactivation refuse the token at once (migration 034)
 
 There are five parts:
 
-1. **Automated API check** (`npm run security-check`): 378 checks against the running backend.
+1. **Automated API check** (`npm run security-check`): 1283 checks against the running backend (2026-12-28).
 2. **Form rules check** (`npm run check:form-rules`): the browser's and the server's form rules give identical results (section 1b).
 3. **Background job tests** (`npm test` in `backend/`): reminders, automatic rejections and the semester end with a fake clock (section 1c).
 4. **Translation check** (`npm run check:translations` in `frontend/`): missing, unused and inconsistent texts, hard-coded English, emails (section 1d).
@@ -87,6 +88,10 @@ The script prints `PASS`, `FAIL` or `SKIP` per check and a total in the form `pa
 | | | Unsigned token (`alg: none`) that claims to be superadmin | `401 INVALID_TOKEN` |
 | | | Session older than 8 hours (renewed but past the hard limit) | `401 SESSION_TOO_OLD` |
 | | | Token of an account that no longer exists | `401 ACCOUNT_GONE` |
+| | | **Login sessions** (migration 034): a token without a session id (issued before sessions existed), a session id that is not one, one that does not exist, another user's | `401 SESSION_ENDED` |
+| | | A fresh token with its own session; the same token once its session has ended | `200`; `401 SESSION_ENDED` |
+| | | A session that started over 8 hours ago by the database, while the token claims a recent login | `401 SESSION_TOO_OLD` |
+| | | Refresh | the same session id and login time; the new token works |
 | | | Malformed `Authorization` header | `401 NO_TOKEN` |
 | 3 | **Wrong role** | Student: all applications, change a status, user list, change a role, open/close submissions, term archive | `403 FORBIDDEN_ROLE` |
 | | | Reviewer: user list, change a role, open/close submissions, generate a term book, upload as a student | `403 FORBIDDEN_ROLE` |
@@ -372,6 +377,14 @@ Also checked in round 2: an application period overlapping another semester's (`
 | | | Resend verification for an unverified account (upper case, spaces), an unknown address and a verified account; an email that is not text | the same `200` answer for all three; `400 MISSING_FIELDS` |
 | | | After the resend | only the unverified account has a new hash, valid `VERIFY_LINK_HOURS` (24); the old link gives `400`; the verified account has no link |
 | | | A valid link (hash stored, as the server makes it); the same link again; log in | `200`, token and expiry cleared; `400 INVALID_VERIFY_LINK`; `200` |
+| 6d | **Login sessions** (migration 034) | A login (temporary student); a second login | an open session of that user named in the token; a different session id |
+| | | `POST /api/logout`; then the same token: a request, a refresh, logout again | `200`, the session ended with reason `logout`; `401 SESSION_ENDED` for all three |
+| | | Logout without a token; with an expired token | `401 NO_TOKEN`; `401 TOKEN_EXPIRED` (an expired token can't log out) |
+| | | The second login after the first logged out | still `200` |
+| | | A password reset; then both earlier logins; the same link again; the new password | `200`; `401 SESSION_ENDED`, reason `password_reset`; `400 INVALID_RESET_LINK`; logs in |
+| | | The admin logs out while an acting token is open; logging out with the acting token itself | the acting token `401 SESSION_ENDED`, the acting session closed; the admin's own token `401 SESSION_ENDED`; another admin login untouched |
+| | | Removing a reviewer, deactivating an admin (sections 4f, 4l) | their sessions end, reason `deactivated`; a deactivated admin's acting token `401 SESSION_ENDED` |
+| | | Reactivation by a re-invite (sections 4f, 4l) | a session left open ends, reason `password_reset`; the old token stays `401 SESSION_ENDED`, a new login works |
 | 7 | **CORS** | The frontend address is allowed | `Access-Control-Allow-Origin` set |
 | | | Download file names are readable | `Content-Disposition` exposed |
 | | | A foreign website gets no CORS headers, and no server error | no CORS headers |
@@ -396,6 +409,7 @@ With rate limiting, the 6 requests for the real address led to only 3 email atte
 
 | Date | Server | Result |
 |---|---|---|
+| 2026-12-28 | throwaway copy with migration 034 after `seed:dev`, the application period moved forward; login sessions on the server (sections 2, 4f, 4l, 6d) | **1281 passed, 0 failed, 2 skipped** (1283 checks), twice in a row; the same two skips. Every login session of the run deleted, temporary students removed |
 | 2026-12-24 | throwaway copy with migration 033 after `seed:dev`, the application period moved forward; hashed and expiring email links, resend verification (section 6c) | **1240 passed, 0 failed, 2 skipped** (1242 checks), twice in a row; the same two skips. Temporary students removed. Migration 033 also tried on a copy with an unverified student: its old link's token hashed in SQL equals the Node hash, so links already emailed keep working |
 | 2026-12-12 | throwaway copy after `seed:dev`, the application period reopened; the password rule and the login lock (section 6b) | **1222 passed, 0 failed, 2 skipped** (1224 checks), twice in a row; the same two skips. Temporary students removed, no login failures or locks left |
 | 2026-11-25 | throwaway copy with migration 031, daily summary switches (section 4ah) | **1101 passed, 0 failed, 2 skipped** (1103 checks); the same two skips. Temporary people and programme removed |
@@ -610,6 +624,23 @@ How it works:
 - **A correct password and a successful password reset clear the email's failures and lock.** Forgot password is not locked: it is the way out the lock message points to.
 - **Only failed logins count for the IP**, so a campus behind one IP (eduroam, labs) can still log in freely.
 
+## Login sessions (`backend/utils/loginSessions.js`, migration 034)
+
+Every login is a row in `login_sessions` (a random UUID, the user, when it started, when and why it ended). The 30-minute token carries its id as `sid`, and `verifyToken` checks it on every request, in the same query that re-reads the user. So the server can end a session at once:
+
+| What ends a session | Which sessions | `end_reason` |
+|---|---|---|
+| Log out (the button, or the idle logout at the last check before the token runs out) | this one; the user's other logins stay open | `logout` |
+| A password reset; accepting an invite that brings an account back with a new password | every session of the user, in the same transaction as the new password | `password_reset` |
+| Removing a reviewer (also retiring one with no programme left), deactivating an admin, hiding a deleted staff account | every session of the user, in the same transaction | `deactivated` |
+| Deleting a user | the rows go with the user (foreign key) | – |
+
+- **Refused with `401 SESSION_ENDED`**: no `sid` (tokens from before migration 034, so everyone logged in once more after it), an unknown or ended session, or one that belongs to someone else. A removed reviewer or a deactivated account still gets its own message (`REVIEWER_REMOVED`, `ACCOUNT_DEACTIVATED`), because the account is checked first.
+- **The 8-hour limit counts from the session's start in the database.** The token's `sessionStart` is still checked first (no database needed), and a refresh copies the database time into the new token, so the two always agree.
+- **Acting keeps the admin's own session.** An acting token carries the admin's `sid`, so the admin's logout (or a deactivation) ends the acting token too; logout also closes the open acting session in its log.
+- **Logout needs a valid token.** The idle logout therefore happens at the last check before the token runs out (the draft is saved first). If that check is missed (the laptop was asleep), the session stays open on the server until its 8 hours are over; its token can't be used or renewed anyway.
+- **Old rows are deleted by the background jobs**, `LOGIN_SESSION_RETENTION_DAYS` (required in `.env`) after the session ended, or after its 8-hour limit for one that simply ran out. Open sessions are never touched.
+
 ---
 
 ## 2. Browser checklist
@@ -782,6 +813,10 @@ Run with both servers started (`backend`: `node server.js`, `frontend`: `npm sta
 | B117 | Reply with a note and a highlighted file | "Your reply was sent to the reviewer."; "Under review" with "Resubmitted on …"; Details shows the request and the reply in order |
 | B118 | Reviewer approves (or rejects) | Status updated; status email; Details: "Last status change: Reviewer, …" |
 | B119 | Submit a second application for another course and withdraw it | Withdraw question, then "Your application was withdrawn."; status "Withdrawn"; withdrawn email |
+| B120 | Logout ends the session on the server | Log in, copy `localStorage.getItem('token')`, Log out, log in again, `localStorage.setItem('token', '<the copied token>')`, reload | Login page with "Your session has ended. Please log in again." |
+| B121 | A reset ends the other logins | Log in as the same user in two browsers; reset the password from "Forgot password" (Mailpit) in one; click anything in the other | Login page with "Your session has ended. Please log in again." |
+| B122 | Draft saved before Log out | Type into the application form, click Log out straight away, log in again | The form is restored |
+| B123 | Log out without the server | Log in, stop the backend, click Log out | Login page at once (after at most a few seconds), no error |
 
 ---
 
@@ -828,6 +863,9 @@ The highlighter's rules are tested in Node (`frontend/src/highlighter.js`), with
 - **An expired verification link tells its holder that it expired** (`410`) rather than that it is wrong (`400`). Only someone who has the link learns this, and it says nothing about other accounts.
 - **Someone can lock another person's login for 15 minutes** by typing 5 wrong passwords for their email. This is the trade-off of a per-email lock; the owner can still reset their password at once (forgot password is never locked), and the lock always ends after 15 minutes.
 - ~~Forgot password timing~~ **(fixed 2026-10-28).** A real address used to take about 1.9 s longer than an unknown one, because the email was sent before replying. The reply now comes straight after the lookup in both cases (see section 1).
+- **The session token is kept in `localStorage`.** A script injected into the page could read it; logout, a password reset and a deactivation end it on the server, but until then it works for whoever holds it. Moving it into an HttpOnly cookie with a separate refresh token is further development (see [PLANNED.md](PLANNED.md)).
+- **A missed idle logout leaves the session open on the server** (for example, the laptop slept through the last check) until its 8 hours are over. Its token has expired, so it can't be used or renewed; the row is cleaned up later.
+- **Migration 034 logged everyone out once**: tokens from before it have no session id.
 - **Older evidence files without an owner tag.** A few files uploaded before ownership tagging can be opened by reviewers and the superadmin, but not by the student who uploaded them. No other student can open them either.
 - ~~Impersonation shows every programme's courses~~ **(fixed in admin round Group 1).** Acting as a student uses the student's own session, so the course picker shows only their programme's courses.
 - **Highlights are not verified by the server** (see "Evidence highlighter" above).

@@ -1,6 +1,7 @@
 /**
  * Runs the background jobs once, now (reviewer Group 7): the semester end, the reviewer reminders,
- * the students' deadline reminders and the overdue information requests. Real emails are sent.
+ * the students' deadline reminders, the overdue information requests and deleting old login
+ * sessions (LOGIN_SESSION_RETENTION_DAYS). Real emails are sent.
  *
  *   npm run jobs:run
  *   npm run jobs:run -- --now=2027-01-31T08:00:00Z --yes      pretend it is that moment

@@ -58,6 +58,25 @@ won't start.
 The frontend reads them from the backend at start (`GET /api/settings/institution`, public). If it
 can't reach the backend, it shows "Cannot connect to the server" with a "Try again" button.
 
+## Login sessions
+
+Every login is a session on the server (migration 034), so the server can end it: Log out, a
+password reset and deactivating an account end it at once, also for a copied token. Logging out in
+one browser leaves the same user's other logins open; a password reset ends all of them. The
+details and the tests are under "Login sessions" in [docs/SECURITY_TESTS.md](docs/SECURITY_TESTS.md).
+
+```
+LOGIN_SESSION_RETENTION_DAYS=30   # old session rows are deleted this many days after they ended
+```
+
+This line is required: **every existing `backend/.env` needs it**, on every computer you work on
+(a new `.env` copied from `.env.example` already has it), or the backend won't start.
+
+- **After updating to migration 034, everyone logs in once more**: tokens from before it have no
+  session and are refused with "Your session has ended. Please log in again."
+- **A reactivated reviewer or admin logs in again**: deactivation ended their sessions, and they
+  stay ended.
+
 ## Your data: volumes, backup and restore
 
 The database and the uploaded files live in two Docker volumes (`credit_db_data` and

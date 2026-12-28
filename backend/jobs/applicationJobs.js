@@ -6,6 +6,8 @@ const { seesProgrammeSql } = require('../utils/reviewers');
 const { CURRENT_MEMBER_SQL } = require('../utils/committee');
 const inTransaction = require('../utils/transaction');
 const { REVIEW_WARNING_DAYS, COMMITTEE_WARNING_DAYS } = require('../utils/semesters');
+const { cleanUpLoginSessions } = require('../utils/loginSessions');
+const { sessionRetentionDays } = require('../config/sessions');
 
 // Background steps for applications (Group 9), run regularly by jobs/scheduler.js.
 //
@@ -595,6 +597,13 @@ const alertCommitteeDeadlinePassed = async ({ now, alertCommittee = alertAdminsC
 };
 
 // The steps of one run, in order. Each is independent; a failing one never stops the others.
+// Old login sessions (migration 034): ended ones, and ones that ran out without a logout, are
+// deleted LOGIN_SESSION_RETENTION_DAYS later (utils/loginSessions.js). Open sessions are never
+// touched. A run limited to some applications (the tests) leaves them alone, like the summaries.
+const removeOldLoginSessions = async ({ now, only }) => (
+    only !== null ? 0 : cleanUpLoginSessions(pool, sessionRetentionDays(), now)
+);
+
 const STEPS = [
     ['unsent draft reminders', remindUnsentDrafts],
     ['reviewer daily summaries', sendDailySummaries],
@@ -605,6 +614,7 @@ const STEPS = [
     ['committee deadline passed', alertCommitteeDeadlinePassed],
     ['deadline reminders', sendDeadlineReminders],
     ['overdue information requests', rejectOverdueInfoRequests],
+    ['old login sessions', removeOldLoginSessions],
 ];
 
 /**
@@ -660,7 +670,7 @@ const withJobsLock = async (work) => {
 };
 
 module.exports = {
-    runApplicationJobs, withJobsLock, JOBS_LOCK_KEY, sendDeadlineReminders, rejectOverdueInfoRequests, remindUnsentDrafts,
+    runApplicationJobs, withJobsLock, JOBS_LOCK_KEY, removeOldLoginSessions, sendDeadlineReminders, rejectOverdueInfoRequests, remindUnsentDrafts,
     remindReviewersBeforeReviewDeadline, remindReviewer, alertReviewDeadlinePassed, alertAdmins, sendDailySummaries, sendReviewerSummary,
     sendCommitteeSummaries, sendCommitteeSummary, remindCommitteeBeforeDeadline, remindCommitteeMember,
     alertCommitteeDeadlinePassed, alertAdminsCommittee,

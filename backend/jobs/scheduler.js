@@ -46,7 +46,7 @@ const startJobs = () => {
     if (timer) return;
     runOnce();
     timer = setInterval(runOnce, EVERY_MS);
-    console.log(`⏱️  Background jobs running every ${EVERY_MS / 60000} minutes (semester end, reviewer reminders, deadline reminders, overdue information requests).`);
+    console.log(`⏱️  Background jobs running every ${EVERY_MS / 60000} minutes (semester end, reviewer reminders, deadline reminders, overdue information requests, old login sessions).`);
 };
 
 module.exports = { startJobs };

@@ -13,6 +13,7 @@ const { checkPassword } = require('../utils/passwordRules');
 const { REVIEWER_ROLES, LINK_ROLES, sideOf, sameSideSql, lockProgrammes, mainReviewerOf, endLink } = require('../utils/reviewers');
 const { notifyAdminsNoMainReviewer } = require('../utils/notifyAdmins');
 const { activateAccount, deleteAccount } = require('../utils/staffAccounts');
+const { endAllLoginSessions, END_REASONS } = require('../utils/loginSessions');
 const {
     INVITE_DAYS, INVITE_ROLES, INVITE_STATUSES, INVITE_STATUS_SQL, OPEN_INVITE,
     newToken, hashToken, inviteLink, isValidInviteEmail, sendInviteEmail, checkInviteAddress, createInvite,
@@ -107,6 +108,7 @@ const endLinkAndRetire = async (client, { linkId, userId, programmeId, handOverT
     // Activate gives this link back (fixes 1a; as a standby extra reviewer when the programme has a main one)
     await client.query('UPDATE staff_programmes SET ended_by_deactivation = true WHERE id = $1', [linkId]);
     await client.query('UPDATE acting_sessions SET ended_at = now() WHERE person_id = $1 AND ended_at IS NULL', [userId]);
+    await endAllLoginSessions(client, userId, END_REASONS.DEACTIVATED); // their own logins end too
     return { moved, deactivated: true };
 };
 
@@ -312,8 +314,9 @@ router.put('/users/:id/remove-reviewer', verifyToken, requireRole('superadmin'),
             for (const link of links) unassigned += await endLink(client, { linkId: link.id, userId: id, programmeId: link.programme_id });
             // Activate gives exactly these links back (fixes 1a)
             if (links.length) await client.query('UPDATE staff_programmes SET ended_by_deactivation = true WHERE id = ANY($1)', [links.map((l) => l.id)]);
-            // Admins acting as this reviewer: their sessions end too
+            // Admins acting as this reviewer: their sessions end too, and so do the reviewer's own logins
             await client.query('UPDATE acting_sessions SET ended_at = now() WHERE person_id = $1 AND ended_at IS NULL', [id]);
+            await endAllLoginSessions(client, id, END_REASONS.DEACTIVATED);
             return { alreadyRemoved: false, unassigned, lostMain: links.filter((l) => l.role === 'main').map((l) => l.programme_id) };
         });
         if (result.error) {
@@ -352,8 +355,9 @@ router.put('/users/:id/deactivate-admin', verifyToken, requireRole('superadmin')
             }
 
             await client.query('UPDATE users SET deactivated_at = now() WHERE id = $1', [id]);
-            // Their acting sessions end at once (verifyToken refuses them anyway)
+            // Their acting sessions and their logins end at once (verifyToken refuses them anyway)
             await client.query('UPDATE acting_sessions SET ended_at = now() WHERE admin_id = $1 AND ended_at IS NULL', [id]);
+            await endAllLoginSessions(client, id, END_REASONS.DEACTIVATED);
             return { alreadyDeactivated: false };
         });
         if (result.error) {
@@ -643,6 +647,9 @@ router.post('/invites/:token/accept', async (req, res) => {
                      WHERE id = $1`,
                     [account.id, hashedPassword]
                 );
+                // A new password: any login session still open from before ends (normally none,
+                // as deactivation ended them)
+                await endAllLoginSessions(client, account.id, END_REASONS.PASSWORD_RESET);
                 userId = account.id;
             } else {
                 const { rows } = await client.query(

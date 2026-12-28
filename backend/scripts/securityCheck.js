@@ -51,6 +51,43 @@ const FRONTEND_ORIGIN = CORS_ORIGINS[0];
 const FORGOT_MESSAGE = 'If that email exists, a reset link has been sent.';
 const UNKNOWN_EMAIL = 'nobody@security-check.invalid';
 
+// ---------- login sessions of this run's tokens (migration 034; deleted at the end) ----------
+// Every session token names a login_sessions row (sid) that verifyToken checks. tokenFor() makes
+// its token at once (the id comes from here) and saves the row in the background; call() waits for
+// those rows before it sends anything, so a token is never used before its session exists.
+const runSessionIds = new Set();
+const pendingSessions = [];
+const saveSession = (sid, userId, startedAt) => {
+    runSessionIds.add(sid);
+    pendingSessions.push(pool.query(
+        'INSERT INTO login_sessions (id, user_id, started_at) VALUES ($1, $2, to_timestamp($3))',
+        [sid, userId, startedAt]
+    ).catch((err) => {
+        // A token for an account that no longer exists (the ACCOUNT_GONE case): no session can
+        // exist for it, as deleting a user deletes their sessions
+        if (err.code !== '23503') throw err;
+    }));
+};
+const sessionsSaved = async () => {
+    while (pendingSessions.length) await pendingSessions.shift();
+};
+// The sid of a token the backend issued at a login in this run, so its row is deleted too
+const rememberLoginSession = (path, body) => {
+    if (path !== 'login' || typeof body?.token !== 'string') return;
+    const sid = jwt.decode(body.token)?.sid;
+    if (sid) runSessionIds.add(sid);
+};
+// The login session row behind a token
+const loginSessionOf = async (token) => (await pool.query(
+    'SELECT user_id, ended_at, end_reason FROM login_sessions WHERE id = $1::uuid', [jwt.decode(token || '')?.sid || '00000000-0000-0000-0000-000000000000']
+)).rows[0];
+const cleanupLoginSessions = async () => {
+    await Promise.allSettled(pendingSessions);
+    if (!runSessionIds.size) return 0;
+    const { rowCount } = await pool.query('DELETE FROM login_sessions WHERE id = ANY($1::uuid[])', [[...runSessionIds]]);
+    return rowCount;
+};
+
 // ---------- rate-limit rows created by this run (deleted at the end) ----------
 
 // The backend sees this script as one of these addresses
@@ -368,6 +405,7 @@ const section = (title) => console.log(`\n== ${title}`);
 
 // Sends one request; returns { status, code, body, headers }
 const call = async (method, path, { token, json, headers = {} } = {}) => {
+    await sessionsSaved();
     const init = { method, headers: { ...headers } };
     if (token) init.headers.Authorization = `Bearer ${token}`;
     if (json !== undefined) {
@@ -378,11 +416,13 @@ const call = async (method, path, { token, json, headers = {} } = {}) => {
     const text = await res.text();
     let body = null;
     try { body = JSON.parse(text); } catch { /* not JSON (e.g. a file) */ }
+    rememberLoginSession(path, body);
     return { status: res.status, code: body && body.code, body, headers: res.headers };
 };
 
 // Sends a multipart form (the CSV import): fields plus one file
 const callForm = async (path, { token, fields = {}, file = null, fileName = 'catalogue.csv' } = {}) => {
+    await sessionsSaved();
     const body = new FormData();
     Object.entries(fields).forEach(([key, value]) => body.append(key, String(value)));
     if (file !== null) body.append('file', new Blob([file], { type: 'text/csv' }), fileName);
@@ -412,12 +452,27 @@ const SEMESTER_NOW = `(SELECT id FROM semester_bounds WHERE status = 'active' OR
 // Whether students can submit now (the application period, admin round Group 5)
 const canSubmitNow = (settings) => settings.body?.submission?.canSubmit === true;
 
-const tokenFor = (user) => signSessionToken({ id: user.id, role: user.role });
+// A token with its own login session, as a login would give (the row is saved before the next call)
+const sessionFor = (user, startedAt = now()) => {
+    const sid = crypto.randomUUID();
+    saveSession(sid, user.id, startedAt);
+    return sid;
+};
+const tokenFor = (user) => {
+    const startedAt = now();
+    return signSessionToken({ id: user.id, role: user.role }, { sid: sessionFor(user, startedAt), sessionStart: startedAt });
+};
 // An acting session (admin round Group 1), started through the API like the admin dashboard does
 const actingTokenFor = async (adminToken, person) => (await call('POST', 'acting/start', { token: adminToken, json: { userId: person.id } })).body?.token;
 const now = () => Math.floor(Date.now() / 1000);
 const expiredToken = (user) => jwt.sign({ id: user.id, role: user.role, sessionStart: now() - 3600, exp: now() - 60 }, JWT_SECRET, { algorithm: ALGORITHM });
-const tooOldToken = (user) => signSessionToken({ id: user.id, role: user.role }, now() - 9 * 3600);
+const tooOldToken = (user) => {
+    const startedAt = now() - 9 * 3600;
+    return signSessionToken({ id: user.id, role: user.role }, { sid: sessionFor(user, startedAt), sessionStart: startedAt });
+};
+// Tokens whose login session is not right (migration 034): signed with the real secret, so only
+// the session check can refuse them
+const tokenWithClaims = (claims) => jwt.sign({ sessionStart: now(), ...claims }, JWT_SECRET, { algorithm: ALGORITHM, expiresIn: '30m' });
 const wrongSecretToken = (user) => jwt.sign({ id: user.id, role: user.role, sessionStart: now() }, 'not-the-real-secret', { algorithm: ALGORITHM, expiresIn: '30m' });
 const unsignedToken = (user) => {
     const part = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
@@ -523,7 +578,7 @@ const run = async () => {
     await ensureOnRoster(d.studentB);
     const A = tokenFor(d.studentA);
     const B = tokenFor(d.studentB);
-    const R = tokenFor(d.reviewer);
+    let R = tokenFor(d.reviewer); // made again in 4f: a removal ends the reviewer's login sessions
     const S = tokenFor(d.admin);
     const fileB = encodeURIComponent(d.fileOfB);
 
@@ -557,6 +612,31 @@ const run = async () => {
     await expect('Token signed with the wrong secret', call('GET', 'applications/mine', { token: wrongSecretToken(d.studentA) }), 401, 'INVALID_TOKEN');
     await expect('Unsigned token (alg "none") claiming superadmin', call('GET', 'users', { token: unsignedToken(d.studentA) }), 401, 'INVALID_TOKEN');
     await expect('Session older than 8 hours', call('GET', 'applications/mine', { token: tooOldToken(d.studentA) }), 401, 'SESSION_TOO_OLD');
+    // Login sessions on the server (migration 034): the token's sid must name an open session of this user
+    const plainA = { id: d.studentA.id, role: 'student' };
+    await expect('A token without a session id (issued before sessions existed)', call('GET', 'applications/mine', { token: tokenWithClaims(plainA) }), 401, 'SESSION_ENDED');
+    await expect('A session id that is not one', call('GET', 'applications/mine', { token: tokenWithClaims({ ...plainA, sid: 'abc' }) }), 401, 'SESSION_ENDED');
+    await expect('A session id that does not exist', call('GET', 'applications/mine', { token: tokenWithClaims({ ...plainA, sid: crypto.randomUUID() }) }), 401, 'SESSION_ENDED');
+    const sidOfB = jwt.decode(B).sid;
+    await expect('Another user\'s session id', call('GET', 'applications/mine', { token: tokenWithClaims({ ...plainA, sid: sidOfB }) }), 401, 'SESSION_ENDED');
+    {
+        const T = tokenFor(d.studentA);
+        await sessionsSaved(); // the rows below are changed directly, so they must exist first
+        await expect('A fresh token with its own session works', call('GET', 'applications/mine', { token: T }), 200);
+        await pool.query("UPDATE login_sessions SET ended_at = now(), end_reason = 'logout' WHERE id = $1", [jwt.decode(T).sid]);
+        await expect('The same token once its session has ended', call('GET', 'applications/mine', { token: T }), 401, 'SESSION_ENDED');
+        const R1 = tokenFor(d.studentA);
+        const renewed = await call('POST', 'refresh-token', { token: R1 });
+        const [before, after] = [jwt.decode(R1), jwt.decode(renewed.body?.token || '')];
+        report(renewed.status === 200 && after?.sid === before.sid && after?.sessionStart === before.sessionStart,
+            'Refresh keeps the same session id and login time', `${renewed.status}`);
+        await expect('The refreshed token works', call('GET', 'applications/mine', { token: renewed.body?.token }), 200);
+        // The database decides the 8-hour limit: a token claiming a recent login does not help
+        const L = tokenFor(d.studentA);
+        await sessionsSaved();
+        await pool.query("UPDATE login_sessions SET started_at = now() - interval '9 hours' WHERE id = $1", [jwt.decode(L).sid]);
+        await expect('A session that started over 8 hours ago (by the database), token says recent', call('GET', 'applications/mine', { token: L }), 401, 'SESSION_TOO_OLD');
+    }
     await expect('Token of a deleted account', call('GET', 'pte-courses', { token: tokenFor(d.goneUser) }), 401, 'ACCOUNT_GONE');
     await expect('Malformed Authorization header', call('GET', 'pte-courses', { headers: { Authorization: 'Bearer' } }), 401, 'NO_TOKEN');
 
@@ -1342,6 +1422,8 @@ const run = async () => {
         await expect('Remove-reviewer on a student', call('PUT', `users/${d.studentA.id}/remove-reviewer`, { token: S }), 400, 'NOT_A_REVIEWER');
         await expect('Remove the new reviewer', call('PUT', `users/${newReviewer.id}/remove-reviewer`, { token: S }), 200);
         await expect('The removed reviewer is refused on the next request', call('GET', 'applications', { token: NR }), 401, 'REVIEWER_REMOVED');
+        const nrSession = await loginSessionOf(NR);
+        report(!!nrSession?.ended_at && nrSession.end_reason === 'deactivated', 'Removing the reviewer ended their login session (reason deactivated)', `${nrSession?.end_reason}`);
         await expect('The removed reviewer cannot log in', call('POST', 'login', { json: { email: newEmail, password: 'Long-Enough-Pass-1' } }), 403, 'REVIEWER_REMOVED');
         const unassigned = (await pool.query('SELECT assigned_reviewer_id FROM applications WHERE id = $1', [openApp])).rows[0].assigned_reviewer_id;
         report(unassigned === null, 'Their open application has no reviewer now', `${unassigned}`);
@@ -1358,7 +1440,10 @@ const run = async () => {
         report(reaccepted.status === 200 && reaccepted.body.reactivated === true && back.length === 1 && back[0].id === newReviewer.id
             && back[0].name === 'Invited Reviewer' && !back[0].deactivated_at,
         'Re-invite reactivates the same account, name unchanged', `#${back[0]?.id} "${back[0]?.name}"`);
-        await expect('The reactivated reviewer has access again', call('GET', 'applications', { token: NR }), 200);
+        // Removal ended their login sessions: the old token stays ended, a new login works
+        await expect("The reactivated reviewer's old token stays ended", call('GET', 'applications', { token: NR }), 401, 'SESSION_ENDED');
+        const relogin = await call('POST', 'login', { json: { email: newEmail, password: 'Another-Pass-Word-2' } });
+        await expect('The reactivated reviewer has access again after logging in', call('GET', 'applications', { token: relogin.body?.token }), 200);
         const reassigned = (await pool.query('SELECT assigned_reviewer_id FROM applications WHERE id = $1', [openApp])).rows[0].assigned_reviewer_id;
         // Not a swap: the open application stays shared (the main reviewer sees everything; round 2 Group 1)
         report(reassigned === null, 'The open application stays shared after the re-invite (only a swap hands applications over)', `${reassigned}`);
@@ -1366,7 +1451,11 @@ const run = async () => {
         const removedApps = await removeTempApplications();
         const restored = await restoreReviewerAccess();
         console.log(`(removed ${removedApps} temporary application(s); ${restored})`);
-        await expect('The original reviewer has access again', call('GET', 'applications', { token: R }), 200);
+        // The original reviewer was retired here (no programme left) and is put back above; the
+        // retirement ended their login sessions, so the old token stays ended and they log in again
+        await expect("The original reviewer's token from before the retirement stays ended", call('GET', 'applications', { token: R }), 401, 'SESSION_ENDED');
+        R = tokenFor(d.reviewer);
+        await expect('The original reviewer has access again (new login)', call('GET', 'applications', { token: R }), 200);
     }
 
     section('4g. Reviewer dashboard (reviewer Groups 3 and 4): list and details, own programme, current semester, no withdrawn');
@@ -1850,6 +1939,8 @@ const run = async () => {
         const refreshedActing = jwt.decode(refreshed.body?.token || '')?.acting;
         report(refreshed.status === 200 && refreshedActing?.sessionId === jwt.decode(AR).acting.sessionId && refreshedActing?.actorId === d.admin.id,
             'Refreshing an acting session keeps it an acting session', `${refreshed.status}`);
+        report(jwt.decode(AR).sid === jwt.decode(S).sid && jwt.decode(refreshed.body?.token || '')?.sid === jwt.decode(S).sid,
+            'An acting token, and its refresh, carry the admin\'s own login session', `${jwt.decode(AR).sid === jwt.decode(S).sid}`);
 
         // Acting as the student (starting a new one ends the reviewer one)
         const AT = await actingTokenFor(S, student);
@@ -1864,20 +1955,23 @@ const run = async () => {
         // Exit
         const exit = await call('POST', 'acting/exit', { token: AT });
         const back = jwt.decode(exit.body?.token || '');
-        report(exit.status === 200 && back?.id === d.admin.id && back?.role === 'superadmin' && !back?.acting && back?.sessionStart === jwt.decode(AT).sessionStart,
-            'Exit returns the admin\'s own session (same login time)', `${exit.status}`);
+        report(exit.status === 200 && back?.id === d.admin.id && back?.role === 'superadmin' && !back?.acting && back?.sessionStart === jwt.decode(AT).sessionStart
+            && back?.sid === jwt.decode(S).sid,
+            'Exit returns the admin\'s own session (same login session and time)', `${exit.status}`);
         const rowT = await sessionRow(AT);
         report(!!rowT?.ended_at, 'Exit records when the acting session ended');
         await expect('The acting token after Exit', call('GET', 'applications/mine', { token: AT }), 401, 'ACTING_ENDED');
         await expect('The admin\'s token from Exit works', call('GET', 'users', { token: exit.body?.token }), 200);
 
         // Tokens the server did not issue, and sessions that ran out
-        const forged = signSessionToken({ id: student.id, role: 'student' }, now(), { sessionId: 999999999, actorId: d.admin.id, name: 'x' });
+        const adminSession = { sid: jwt.decode(S).sid, sessionStart: jwt.decode(S).sessionStart };
+        const forged = signSessionToken({ id: student.id, role: 'student' }, { ...adminSession, acting: { sessionId: 999999999, actorId: d.admin.id, name: 'x' } });
         await expect('An acting token for a session that does not exist', call('GET', 'applications/mine', { token: forged }), 401, 'ACTING_ENDED');
         const AT2 = await actingTokenFor(S, student);
-        const wrongActor = signSessionToken({ id: student.id, role: 'student' }, now(), { ...jwt.decode(AT2).acting, actorId: d.reviewer.id });
+        // The reviewer's own login session, so the session check passes and the acting check decides
+        const wrongActor = signSessionToken({ id: student.id, role: 'student' }, { sid: jwt.decode(R).sid, sessionStart: now(), acting: { ...jwt.decode(AT2).acting, actorId: d.reviewer.id } });
         await expect('An acting token naming another admin', call('GET', 'applications/mine', { token: wrongActor }), 401, 'ACTING_ENDED');
-        const otherPerson = signSessionToken({ id: d.studentA.id, role: 'student' }, now(), jwt.decode(AT2).acting);
+        const otherPerson = signSessionToken({ id: d.studentA.id, role: 'student' }, { ...adminSession, acting: jwt.decode(AT2).acting });
         await expect('An acting session used for another person', call('GET', 'applications/mine', { token: otherPerson }), 401, 'ACTING_ENDED');
         await pool.query("UPDATE acting_sessions SET started_at = now() - interval '2 hours' WHERE id = $1", [jwt.decode(AT2).acting.sessionId]);
         await expect('An acting session older than one hour', call('GET', 'applications/mine', { token: AT2 }), 401, 'ACTING_ENDED');
@@ -1947,8 +2041,11 @@ const run = async () => {
         const actingN = await actingTokenFor(N, d.studentA);
         await expect('Deactivate the new admin', call('PUT', `users/${newAdmin.id}/deactivate-admin`, { token: S }), 200);
         await expect('The deactivated admin is refused on the next request', call('GET', 'users/staff', { token: N }), 401, 'ACCOUNT_DEACTIVATED');
+        const nSession = await loginSessionOf(N);
+        report(!!nSession?.ended_at && nSession.end_reason === 'deactivated', 'Deactivating the admin ended their login session (reason deactivated)', `${nSession?.end_reason}`);
         await expect('The deactivated admin cannot log in', call('POST', 'login', { json: { email: adminEmail, password: 'Long-Enough-Pass-1' } }), 403, 'ACCOUNT_DEACTIVATED');
-        await expect("The deactivated admin's acting session ends", call('GET', 'applications/mine', { token: actingN }), 401, 'ACTING_ENDED');
+        // The acting token carries the admin's own login session, which the deactivation ended
+        await expect("The deactivated admin's acting session ends", call('GET', 'applications/mine', { token: actingN }), 401, 'SESSION_ENDED');
         const again = await call('PUT', `users/${newAdmin.id}/deactivate-admin`, { token: S });
         report(again.status === 200 && again.body.alreadyDeactivated === true, 'Deactivating again changes nothing', `${again.status}`);
 
@@ -1958,7 +2055,12 @@ const run = async () => {
         const token2 = tokenOf(reinvite.body?.link);
         const shown = await call('GET', `invites/${token2}`);
         report(reinvite.status === 201 && shown.body?.invite?.existingName === 'Security Check Admin', 'Re-invite a deactivated admin: the accept page keeps the name', `${reinvite.status}`);
+        // A login session left open from before (normally deactivation ended them all) ends with the new password
+        const leftOpen = tokenFor(newAdmin);
+        await sessionsSaved();
         const reaccepted = await call('POST', `invites/${token2}/accept`, { json: { password: 'Another-Pass-Word-2' } });
+        const leftOpenRow = await loginSessionOf(leftOpen);
+        report(leftOpenRow?.end_reason === 'password_reset', 'Accepting the re-invite (a new password) ends any session left open (reason password_reset)', `${leftOpenRow?.end_reason}`);
         const back = (await pool.query('SELECT id, deactivated_at FROM users WHERE email = $1', [adminEmail])).rows;
         report(reaccepted.status === 200 && reaccepted.body.reactivated === true && back.length === 1 && back[0].id === newAdmin.id && !back[0].deactivated_at,
             'Re-invite reactivates the same admin account (same id)', `#${back[0]?.id}`);
@@ -4535,6 +4637,54 @@ const run = async () => {
         await expect('The same link a second time', call('GET', `verify/${working}`), 400, 'INVALID_VERIFY_LINK');
         await expect('Now verified: the right password logs in', login(unverified.email, goodPassword), 200);
 
+        section('6d. Login sessions on the server: login, logout, a second browser, password reset, acting');
+        {
+            const who = unverified; // verified by now, password goodPassword
+            const first = await login(who.email, goodPassword);
+            const second = await login(who.email, goodPassword);
+            const [T1, T2] = [first.body?.token, second.body?.token];
+            const row1 = await loginSessionOf(T1);
+            report(first.status === 200 && row1?.user_id === who.id && !row1.ended_at, 'A login creates an open session of the user, named in the token', `${first.status}`);
+            report(jwt.decode(T1)?.sid !== jwt.decode(T2)?.sid, 'Each login gets its own session (a second browser)');
+            await expect('Logout', call('POST', 'logout', { token: T1 }), 200);
+            const ended1 = await loginSessionOf(T1);
+            report(!!ended1?.ended_at && ended1.end_reason === 'logout', 'Logout ends the session on the server (reason logout)', `${ended1?.end_reason}`);
+            await expect('The same token after logout', call('GET', 'applications/mine', { token: T1 }), 401, 'SESSION_ENDED');
+            await expect('Renewing the token after logout', call('POST', 'refresh-token', { token: T1 }), 401, 'SESSION_ENDED');
+            await expect('Logging out again with it', call('POST', 'logout', { token: T1 }), 401, 'SESSION_ENDED');
+            await expect('Logout without a token', call('POST', 'logout'), 401, 'NO_TOKEN');
+            await expect('An expired token cannot log out', call('POST', 'logout', { token: expiredToken(who) }), 401, 'TOKEN_EXPIRED');
+            await expect('The second browser is still logged in', call('GET', 'applications/mine', { token: T2 }), 200);
+
+            // A password reset ends every session of the user, in the same transaction as the new password
+            const T3 = (await login(who.email, goodPassword)).body?.token;
+            const link = await resetLink(who);
+            const newPassword = 'a calm lake under evening stars';
+            await expect('Reset the password', call('POST', `reset-password/${link}`, { json: { newPassword } }), 200);
+            for (const [label, token] of [['the second browser', T2], ['a login just before the reset', T3]]) {
+                await expect(`After the reset: ${label}`, call('GET', 'applications/mine', { token }), 401, 'SESSION_ENDED');
+                const row = await loginSessionOf(token);
+                report(row?.end_reason === 'password_reset', `... its session ended with reason password_reset (${label})`, `${row?.end_reason}`);
+            }
+            await expect('The same reset link a second time', call('POST', `reset-password/${link}`, { json: { newPassword: 'another long new password here' } }), 400, 'INVALID_RESET_LINK');
+            const fresh = await login(who.email, newPassword);
+            await expect('The new password logs in, with a working session', call('GET', 'applications/mine', { token: fresh.body?.token }), 200);
+
+            // Acting: the admin's own session carries the acting token, so the admin's logout ends both
+            const S2 = tokenFor(d.admin);
+            const AT = await actingTokenFor(S2, d.studentA);
+            await expect('Acting token works', call('GET', 'applications/mine', { token: AT }), 200);
+            await expect('The admin logs out (own token)', call('POST', 'logout', { token: S2 }), 200);
+            await expect('The acting token after the admin logged out', call('GET', 'applications/mine', { token: AT }), 401, 'SESSION_ENDED');
+            const actingRow = (await pool.query('SELECT ended_at FROM acting_sessions WHERE id = $1', [jwt.decode(AT).acting.sessionId])).rows[0];
+            report(!!actingRow?.ended_at, 'Logging out closed the open acting session in its log');
+            const S3 = tokenFor(d.admin);
+            const AT3 = await actingTokenFor(S3, d.studentA);
+            await expect('Logging out while acting (the Log out button during acting)', call('POST', 'logout', { token: AT3 }), 200);
+            await expect("... ends the admin's own session too", call('GET', 'users', { token: S3 }), 401, 'SESSION_ENDED');
+            await expect('The main admin token is untouched', call('GET', 'users', { token: S }), 200);
+        }
+
         const removed = await removeTestStudents();
         console.log(`(removed the ${removed} temporary student(s) of the password, lock and email-link checks)`);
     }
@@ -4685,6 +4835,12 @@ const finish = async (ok) => {
         if (courses) console.log(`(removed ${courses} fixture course(s))`);
     } catch (err) {
         console.error('Could not remove the fixture courses:', err.message);
+    }
+    try {
+        const sessions = await cleanupLoginSessions();
+        if (sessions) console.log(`(removed ${sessions} login sessions created by this run)`);
+    } catch (err) {
+        console.error('Could not remove this run\'s login sessions:', err.message);
     }
     try {
         const removed = await cleanupRateLimitRows();

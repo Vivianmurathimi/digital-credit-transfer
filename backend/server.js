@@ -5,9 +5,11 @@ require('./config/jwt');
 const { CORS_ORIGINS } = require('./config/urls');
 // Checks the RATE_LIMIT_* settings
 require('./utils/rateLimit');
-// Checks INSTITUTION_SHORT_NAME and INSTITUTION_ARTICLE_HU: the server refuses to start without them
+// Checks INSTITUTION_SHORT_NAME and INSTITUTION_ARTICLE_HU, and LOGIN_SESSION_RETENTION_DAYS:
+// the server refuses to start without them
 try {
     require('./config/institution').checkInstitution();
+    require('./config/sessions').checkSessionSettings();
 } catch (err) {
     console.error(`❌ ${err.message}`);
     process.exit(1);

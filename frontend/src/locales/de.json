@@ -822,6 +822,7 @@
     "INVALID_TOKEN": "Ihre Sitzung ist ungültig. Bitte melden Sie sich erneut an.",
     "TOKEN_EXPIRED": "Ihre Sitzung ist nach 30 Minuten Inaktivität abgelaufen. Bitte melden Sie sich erneut an.",
     "SESSION_TOO_OLD": "Aus Sicherheitsgründen endet eine Sitzung nach 8 Stunden. Bitte melden Sie sich erneut an.",
+    "SESSION_ENDED": "Ihre Sitzung wurde beendet. Bitte melden Sie sich erneut an.",
     "ACCOUNT_GONE": "Dieses Konto existiert nicht mehr.",
     "DRAFT_TOO_LARGE": "Der Entwurf ist zu groß zum Speichern (höchstens {{max}} KB).",
     "INVALID_DRAFT": "Der Entwurf konnte nicht gespeichert werden.",

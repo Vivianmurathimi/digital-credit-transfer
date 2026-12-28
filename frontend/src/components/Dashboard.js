@@ -1,7 +1,8 @@
 import React, { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { clearSession, getSessionState } from '../session';
+import { getSessionState } from '../session';
+import { logOut } from '../logout';
 import { exitActing } from '../acting';
 import { getErrorMessage } from '../errorMessage';
 
@@ -47,8 +48,10 @@ const Dashboard = () => {
         navigate('/dashboard');
     };
 
-    // Removes only the session (keeps e.g. the chosen language) and goes to the login page
-    const handleLogout = () => clearSession();
+    // Ends the session on the server too (saving an unsent draft first), then removes only the
+    // session in the browser (keeps e.g. the chosen language) and goes to the login page. Without
+    // a connection it still logs out here.
+    const handleLogout = () => logOut();
 
     const handleExit = async () => {
         setExiting(true);

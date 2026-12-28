@@ -53,6 +53,14 @@ Things deliberately left for later, with the reason and the round they belong to
 
 - **Reusing an institution and its documents** (grading document, transcript) from an earlier application, instead of uploading them again.
 
+## Login sessions (further development)
+
+Login sessions are on the server since migration 034 (logout, password reset and deactivation end them; see "Login sessions" in [SECURITY_TESTS.md](SECURITY_TESTS.md)). Left for later:
+
+- **The token in an HttpOnly cookie** with a separate refresh token, instead of `localStorage`, so a script on the page can't read it.
+- **An admin page listing active sessions**, with a way to end one.
+- **Two-factor login for admins.**
+
 ## Other
 
 - ~~"Add missing info" window texts are still English~~ **(fixed in Group 10):** the labels and the placeholder come from the locale files. Its PDFs share the 30-page syllabus limit.

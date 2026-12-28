@@ -14,7 +14,8 @@ const { positiveInt } = require('../utils/validate');
 // acting_sessions row (config/jwt.js). verifyToken then sets req.user = the person and req.actor =
 // the admin, so every student and reviewer route works as for the person, while every change is
 // recorded as 'admin' with the admin's id. Exit closes the row and gives the admin's own session
-// back. The session keeps the admin's original login time, so the 8-hour limit still applies.
+// back. The token keeps the admin's own login session (sid) and login time, so the 8-hour limit
+// still applies, and logging out ends the acting token too.
 
 // POST /api/acting/start { userId }: superadmin only (while acting, the role is the person's, so
 // starting a second acting session from inside one is refused by requireRole with 403)
@@ -46,7 +47,7 @@ router.post('/acting/start', verifyToken, requireRole('superadmin'), async (req,
         });
 
         const acting = { sessionId, actorId: req.actor.id, name: person.name };
-        const token = signSessionToken({ id: person.id, role: person.role }, req.sessionStart, acting);
+        const token = signSessionToken({ id: person.id, role: person.role }, { sid: req.sessionId, sessionStart: req.sessionStart, acting });
         res.json({ success: true, token, role: person.role, name: person.name });
     } catch (err) {
         console.error('❌ Start acting error:', err.message);
@@ -61,7 +62,7 @@ router.post('/acting/exit', verifyToken, async (req, res) => {
 
     try {
         await pool.query('UPDATE acting_sessions SET ended_at = now() WHERE id = $1 AND ended_at IS NULL', [req.acting.sessionId]);
-        const token = signSessionToken({ id: req.actor.id, role: 'superadmin' }, req.sessionStart);
+        const token = signSessionToken({ id: req.actor.id, role: 'superadmin' }, { sid: req.sessionId, sessionStart: req.sessionStart });
         res.json({ success: true, token, role: 'superadmin' });
     } catch (err) {
         console.error('❌ Exit acting error:', err.message);

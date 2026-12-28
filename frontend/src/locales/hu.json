@@ -822,6 +822,7 @@
     "INVALID_TOKEN": "A munkamenet érvénytelen. Kérjük, jelentkezzen be újra.",
     "TOKEN_EXPIRED": "A munkamenet 30 perc inaktivitás után lejárt. Kérjük, jelentkezzen be újra.",
     "SESSION_TOO_OLD": "Biztonsági okokból a munkamenet 8 óra után véget ér. Kérjük, jelentkezzen be újra.",
+    "SESSION_ENDED": "A munkamenete véget ért. Kérjük, jelentkezzen be újra.",
     "ACCOUNT_GONE": "Ez a fiók már nem létezik.",
     "DRAFT_TOO_LARGE": "A vázlat túl nagy a mentéshez (legfeljebb {{max}} KB).",
     "INVALID_DRAFT": "A vázlatot nem sikerült menteni.",
