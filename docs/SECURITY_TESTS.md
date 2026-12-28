@@ -499,7 +499,7 @@ With rate limiting, the 6 requests for the real address led to only 3 email atte
 
 ## 1b. Form rules: browser and server agree
 
-The application form checks every field in the browser first (`frontend/src/applicationForm.js`), only for convenience; the server checks everything again (`backend/utils/applicationForm.js`). The two are written separately, so a script runs the same inputs through both and requires **identical field paths, codes and limits**. It needs no server or database:
+The application form checks every field in the browser first (`frontend/src/applicationForm.js`), only for convenience; the server checks everything again (`backend/utils/applicationForm.js`). The two are written separately, so a script runs the same inputs through both and requires **identical field paths, codes and limits**. It needs no server or database, but it reads `backend/.env`, because the server rules use the institution name from there (without `backend/.env` it stops with one line saying to create it from `backend/.env.example`):
 
 ```bash
 cd frontend
@@ -513,6 +513,7 @@ It covers 19 inputs (valid, every kind of error, values exactly at each limit, s
 | 2026-10-28 | **23 passed, 0 failed**: all 19 inputs identical in browser and server |
 | 2026-10-29 | **46 passed, 0 failed**: also the syllabus rule (8 cases), one PTE course, and the file rules (9 files, sizes, download names) identical in browser and server |
 | 2026-10-29 | **70 passed, 0 failed**: also the blocking statuses and course-code matching (Group 6), note counting (emoji, accents, Hungarian letters) and its verdicts (Group 7), and drafts: a draft comes back exactly as saved, files the server removes are removed in the form too, an odd draft can never break the form, same 200 KB limit |
+| 2026-12-28 | **70 passed, 0 failed**: the check now reads `backend/.env` itself (since the institution name became a required setting it stopped after the first case with "INSTITUTION_SHORT_NAME is missing"); without `backend/.env` it stops with one line saying to create it from `backend/.env.example`, no stack trace |
 
 ## 1c. Background jobs: reminders and automatic rejections
 
