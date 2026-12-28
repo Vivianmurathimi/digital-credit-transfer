@@ -7,13 +7,25 @@
  * The browser rules (src/applicationForm.js) only exist for convenience; the server rules
  * (backend/utils/applicationForm.js) are the real check. Both are written separately, so this
  * script runs the same inputs through both and requires identical field paths, codes and limits.
- * No server, database or network is needed.
+ * The server rules need the backend settings (the institution name), so backend/.env is read
+ * first. No server, database or network is needed.
  */
 import { createRequire } from 'module';
+import { existsSync } from 'fs';
+import { fileURLToPath } from 'url';
 import * as browser from '../src/applicationForm.js';
 import * as browserFiles from '../src/fileRules.js';
 
 const require = createRequire(new URL('../../backend/utils/', import.meta.url));
+
+// The backend's own settings, from its own .env (values already set in the shell are kept)
+const backendEnv = fileURLToPath(new URL('../../backend/.env', import.meta.url));
+if (!existsSync(backendEnv)) {
+    console.error('backend/.env is missing: create it from backend/.env.example (see README), then run the check again.');
+    process.exit(1);
+}
+require('dotenv').config({ path: backendEnv, quiet: true });
+
 const server = require('./applicationForm.js');
 const { isCountryCode } = require('./countries.js');
 const serverFiles = require('./fileRules.js');
