@@ -2,7 +2,7 @@
 // The request is replaced by a fake (ky is an ES module Jest doesn't load); the lock itself is
 // checked on the server (backend scripts/securityCheck.js).
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import Login from './components/Login';
 import http from './http';
@@ -29,7 +29,7 @@ test('Locked: the minutes left and the Forgot password link right under the mess
     logIn();
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('errors.LOGIN_LOCKED:12');
-    expect(alert.querySelector('a')).toHaveAttribute('href', '/forgot-password');
+    expect(within(alert).getByRole('link')).toHaveAttribute('href', '/forgot-password');
 });
 
 test('A wrong password: the generic message, no extra link in it', async () => {
@@ -37,5 +37,5 @@ test('A wrong password: the generic message, no extra link in it', async () => {
     logIn();
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('errors.INVALID_CREDENTIALS');
-    expect(alert.querySelector('a')).toBeNull();
+    expect(within(alert).queryByRole('link')).toBeNull();
 });
