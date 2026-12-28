@@ -861,10 +861,15 @@ Run with both servers started (`backend`: `node server.js`, `frontend`: `npm sta
 | B117 | Reply with a note and a highlighted file | "Your reply was sent to the reviewer."; "Under review" with "Resubmitted on …"; Details shows the request and the reply in order |
 | B118 | Reviewer approves (or rejects) | Status updated; status email; Details: "Last status change: Reviewer, …" |
 | B119 | Submit a second application for another course and withdraw it | Withdraw question, then "Your application was withdrawn."; status "Withdrawn"; withdrawn email |
-| B120 | Logout ends the session on the server | Log in, copy `localStorage.getItem('token')`, Log out, log in again, `localStorage.setItem('token', '<the copied token>')`, reload | Login page with "Your session has ended. Please log in again." |
-| B121 | A reset ends the other logins | Log in as the same user in two browsers; reset the password from "Forgot password" (Mailpit) in one; click anything in the other | Login page with "Your session has ended. Please log in again." |
-| B122 | Draft saved before Log out | Type into the application form, click Log out straight away, log in again | The form is restored |
-| B123 | Log out without the server | Log in, stop the backend, click Log out | Login page at once (after at most a few seconds), no error |
+
+**Login sessions on the server (migration 034)**
+
+| # | Test | Steps | Expected | Result |
+|---|---|---|---|---|
+| B120 | Logout ends the session on the server | Log in, copy `localStorage.getItem('token')`, Log out, log in again, `localStorage.setItem('token', '<the copied token>')`, reload | Login page with "Your session has ended. Please log in again." | **passed** (2026-12-29) |
+| B121 | A reset ends the other logins | Log in as the same user in two browsers; reset the password from "Forgot password" (Mailpit) in one; click anything in the other | Login page with "Your session has ended. Please log in again." | **passed** (2026-12-29) |
+| B122 | Draft saved before Log out | Type into the application form, click Log out straight away, log in again | The form is restored | **passed** (2026-12-29) |
+| B123 | Log out without the server | Log in, stop the backend, click Log out | Login page at once (after at most a few seconds), no error | **passed** (2026-12-29) |
 
 ---
 
