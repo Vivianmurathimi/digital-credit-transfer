@@ -31,6 +31,13 @@ const { fileNamesInAllDrafts } = require('./drafts');
 // Shared with routes/applications.js. Any fixed number, used only for this lock (jobs: JOBS_LOCK_KEY).
 const FILE_USE_LOCK_KEY = 2026_1228;
 
+/**
+ * Submit and reply (routes/applications.js): holds the lock in shared mode until the caller's
+ * transaction ends. Many submits hold it at once; a clean-up deleting files waits for them, and they
+ * wait for it. Call it before the file check, so the check and the save are covered together.
+ */
+const holdFileUseLock = (client) => client.query('SELECT pg_advisory_xact_lock_shared($1)', [FILE_USE_LOCK_KEY]);
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const isValidDate = (value) => value instanceof Date && !Number.isNaN(value.getTime());
@@ -168,4 +175,4 @@ const cleanUpUnusedFiles = async ({
     return { checked: listed.length, kept: listed.length - deleted, deleted, bytes, oldest, dryRun, recordsRemoved };
 };
 
-module.exports = { cleanUpUnusedFiles, removeOldCleanupRecords, listEvidenceFiles, FILE_USE_LOCK_KEY };
+module.exports = { cleanUpUnusedFiles, removeOldCleanupRecords, listEvidenceFiles, holdFileUseLock, FILE_USE_LOCK_KEY };

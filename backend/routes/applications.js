@@ -5,6 +5,7 @@ const verifyToken = require('../middleware/verifyToken');
 const requireRole = require('../middleware/requireRole');
 const notifyStudent = require('../utils/notifyStudent');
 const { findFilesNotOwnedBy, splitFileList } = require('../utils/fileOwner');
+const { holdFileUseLock } = require('../utils/fileCleanup');
 const sendError = require('../utils/sendError');
 const { positiveInt } = require('../utils/validate');
 const inTransaction = require('../utils/transaction');
@@ -109,16 +110,21 @@ router.post('/applications', verifyToken, requireRole('student'), async (req, re
 
         // 4. Transcripts, syllabi and grading files must be the student's own uploads. A file of someone else
         //    and a file that doesn't exist get the identical answer (no way to probe file names).
+        //    Checked inside the transaction that saves the application, holding the file-use lock in shared
+        //    mode: the clean-up of unused files (utils/fileCleanup.js) can't delete a file between this
+        //    check and the save. Either the file is still there, or the submit is refused here.
         const files = filesWithPaths(form.institutions, form.fulfilledCourses);
-        const notOwned = new Set(await findFilesNotOwnedBy([...new Set(files.map((f) => f.file))], student_id));
-        const fileErrors = files.filter((f) => notOwned.has(f.file)).map(({ field }) => (
-            { field, code: 'FILES_NOT_OWNED', message: 'You can only attach files you uploaded yourself' }
-        ));
-        if (fileErrors.length > 0) return sendValidationErrors(res, fileErrors, 403);
+        const fileNames = [...new Set(files.map((f) => f.file))];
 
         // The application and the first step of its history are saved together
         const studentNote = normalizeNote(student_note);
-        const inserted = await inTransaction(async (client) => {
+        const outcome = await inTransaction(async (client) => {
+            await holdFileUseLock(client);
+            const notOwned = new Set(await findFilesNotOwnedBy(fileNames, student_id));
+            const fileErrors = files.filter((f) => notOwned.has(f.file)).map(({ field }) => (
+                { field, code: 'FILES_NOT_OWNED', message: 'You can only attach files you uploaded yourself' }
+            ));
+            if (fileErrors.length > 0) return { fileErrors };
             // A new application is shared (assigned_reviewer_id NULL): everyone who can see the
             // programme sees it; the admin may assign it later (round 2 Group 1)
             const { rows } = await client.query(
@@ -129,13 +135,14 @@ router.post('/applications', verifyToken, requireRole('student'), async (req, re
                 [student_id, programmeId, JSON.stringify(form.institutions), JSON.stringify(form.fulfilledCourses), JSON.stringify(targetCourses), targetCode, targetCourses[0].course_id, syllabusNote(reasons), reasons, studentNote, submission.submitSemester.id]
             );
             await addEvent(client, { applicationId: rows[0].id, kind: 'submitted', actorRole: actorRoleOf(req.actor), actorId: req.actor.id, status: 'pending', note: studentNote });
-            return rows[0];
+            return { inserted: rows[0] };
         }).catch((err) => {
             // Two submits at the same moment both passed the check above: the database lets only one in
             if (isDuplicateApplication(err)) return null;
             throw err;
         });
-        if (inserted === null) return alreadyApplied(res);
+        if (outcome === null) return alreadyApplied(res);
+        if (outcome.fileErrors) return sendValidationErrors(res, outcome.fileErrors, 403);
         // The draft has become this application. A failure here must not fail the submit:
         // the browser's next autosave of the now empty form deletes it anyway.
         await pool.query('DELETE FROM application_drafts WHERE student_id = $1', [student_id])
@@ -421,11 +428,8 @@ router.put('/applications/:id/resubmit', verifyToken, requireRole('student'), as
         // A reply is allowed while new submissions are closed: it answers an existing application,
         // and its deadline keeps running either way
 
-        // Only the student's own uploads may be added as evidence
+        // Only the student's own uploads may be added as evidence: checked below, in the transaction
         const newFiles = splitFileList(new_files);
-        if ((await findFilesNotOwnedBy(newFiles, req.user.id)).length > 0) {
-            return sendError(res, 403, 'FILES_NOT_OWNED', 'You can only attach files you uploaded yourself');
-        }
 
         // Append to the existing list without empty entries (no stray commas)
         const updatedFiles = [...splitFileList(ownerCheck.rows[0].supplemental_files), ...newFiles].join(',');
@@ -434,7 +438,11 @@ router.put('/applications/:id/resubmit', verifyToken, requireRole('student'), as
         // The status is checked again in the update itself, so a reply can never overwrite an
         // application that was rejected (e.g. at its deadline) a moment ago.
         const replyNote = normalizeNote(student_resubmit_note);
+        // The file check and the save run in one transaction holding the file-use lock in shared mode, so
+        // the clean-up of unused files (utils/fileCleanup.js) can't delete a file between them
         const saved = await inTransaction(async (client) => {
+            await holdFileUseLock(client);
+            if ((await findFilesNotOwnedBy(newFiles, req.user.id)).length > 0) return 'files_not_owned';
             const { rowCount } = await client.query(
                 `UPDATE applications SET status = 'pending', student_resubmit_note = $1, supplemental_files = $2,
                     info_requested_at = NULL, info_deadline = NULL, info_reminder_sent_at = NULL
@@ -446,6 +454,7 @@ router.put('/applications/:id/resubmit', verifyToken, requireRole('student'), as
             await addEvent(client, { applicationId: id, kind: 'replied', actorRole: actorRoleOf(req.actor), actorId: req.actor.id, status: 'pending', note: replyNote, files: newFiles });
             return true;
         });
+        if (saved === 'files_not_owned') return sendError(res, 403, 'FILES_NOT_OWNED', 'You can only attach files you uploaded yourself');
         if (!saved) return sendError(res, 409, 'NOT_WAITING_FOR_INFO', 'This application is not waiting for more information');
         res.json({ success: true });
 

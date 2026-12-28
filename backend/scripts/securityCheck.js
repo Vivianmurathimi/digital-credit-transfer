@@ -741,6 +741,28 @@ const run = async () => {
                 const strip = (r) => JSON.stringify({ status: r.status, ...r.body });
                 report(strip(withMissingFile) === strip(withBsFile),
                     "Someone else's file and a missing file get the identical answer", `${withMissingFile.status} ${withMissingFile.code}`);
+
+                // A's own upload, removed from storage the way the clean-up of unused files removes it
+                // (utils/fileCleanup.js), then named in a submit: refused like a missing file, at every
+                // place it is named. The file check runs in the transaction that would save the
+                // application, under the file-use lock, so a file deleted just before can never be saved
+                // into an application. B's grading file stays in the form as the safety net.
+                const upload = new FormData();
+                upload.append('file', new Blob([Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(55, 0x20)])], { type: 'application/pdf' }), 'cleaned-up.pdf');
+                const uploaded = await fetch(`${API}/uploads`, { method: 'POST', headers: { Authorization: `Bearer ${A}` }, body: upload })
+                    .then((r) => r.json()).catch(() => null);
+                if (uploaded?.fileName) {
+                    await minioClient.removeObject(EVIDENCE_BUCKET, uploaded.fileName);
+                    const removedFile = await submitForm(validForm({
+                        institutions: [{ name: 'Security Check University', country: 'AT', grading_file: d.fileOfB }],
+                        fulfilled_courses: [{ institution: 0, course_name: 'Security check', course_code: 'SC-1', credits: 60, credit_system: 'ECTS', grade: 'A', file: uploaded.fileName, syllabus_file: uploaded.fileName }],
+                    }));
+                    const removedPaths = (removedFile.body?.errors || []).filter((e) => e.code === 'FILES_NOT_OWNED').map((e) => e.field).sort().join(', ');
+                    report(removedFile.status === 403 && removedPaths === 'fulfilled_courses[0].file, fulfilled_courses[0].syllabus_file, institutions[0].grading_file',
+                        "A's own file, deleted from storage just before the submit (as the clean-up does): refused at every place", `${removedFile.status} ${removedPaths || removedFile.code}`);
+                } else {
+                    skip("A's own file, deleted from storage just before the submit", 'the test upload did not work');
+                }
             } else {
                 skip("Someone else's file and a missing file get the identical answer", 'the file check did not refuse above; not risking a real submission');
             }
@@ -2389,6 +2411,22 @@ const run = async () => {
                 return id;
             };
             const waiting = await tempOfA('needs_info');
+            // A reply naming A's own upload that was removed from storage a moment before (as the clean-up of
+            // unused files does): refused, and nothing changes; checked under the file-use lock, in the
+            // transaction that would save the reply
+            const replyUpload = new FormData();
+            replyUpload.append('file', new Blob([Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(55, 0x20)])], { type: 'application/pdf' }), 'reply-cleaned-up.pdf');
+            const replyFile = await fetch(`${API}/uploads`, { method: 'POST', headers: { Authorization: `Bearer ${A}` }, body: replyUpload })
+                .then((r) => r.json()).catch(() => null);
+            if (replyFile?.fileName) {
+                await minioClient.removeObject(EVIDENCE_BUCKET, replyFile.fileName);
+                await expect("A reply with A's own file, deleted from storage just before (as the clean-up does)",
+                    call('PUT', `applications/${waiting}/resubmit`, { token: A, json: { student_resubmit_note: 'With a removed file', new_files: replyFile.fileName } }), 403, 'FILES_NOT_OWNED');
+                const afterRefusal = (await pool.query('SELECT status, supplemental_files FROM applications WHERE id = $1', [waiting])).rows[0];
+                report(afterRefusal?.status === 'needs_info' && !afterRefusal.supplemental_files, 'The refused reply changed nothing', `${afterRefusal?.status} / ${afterRefusal?.supplemental_files || 'no files'}`);
+            } else {
+                skip("A reply with A's own file, deleted from storage just before", 'the test upload did not work');
+            }
             await expect('While closed: reply to the needs-info application', call('PUT', `applications/${waiting}/resubmit`, { token: A, json: { student_resubmit_note: 'Here is the syllabus.' } }), 200);
             const pendingOfA = await tempOfA('pending');
             await expect('While closed: withdraw a pending application', call('PUT', `applications/${pendingOfA}/withdraw`, { token: A }), 200);
