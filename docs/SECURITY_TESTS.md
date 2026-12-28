@@ -14,10 +14,11 @@ This document describes how the access rules of the PTE digital credit transfer 
 - that students can only submit inside the current semester's application period with submissions open, that a semester end closes unreviewed applications exactly once, and that a course approved in an earlier semester can't be applied for again (Group 3)
 - that every student-facing text and email exists in English, Hungarian and German, with nothing hard-coded (Group 10)
 - that the server can end a login session: logout, a password reset and a deactivation refuse the token at once (migration 034)
+- that uploaded files no application and no draft uses are deleted once they are old enough, recorded, and never while they could still be used (migration 035)
 
 There are five parts:
 
-1. **Automated API check** (`npm run security-check`): 1283 checks against the running backend (2026-12-28).
+1. **Automated API check** (`npm run security-check`): 1286 checks against the running backend (2026-12-29).
 2. **Form rules check** (`npm run check:form-rules`): the browser's and the server's form rules give identical results (section 1b).
 3. **Background job tests** (`npm test` in `backend/`): reminders, automatic rejections and the semester end with a fake clock (section 1c).
 4. **Translation check** (`npm run check:translations` in `frontend/`): missing, unused and inconsistent texts, hard-coded English, emails (section 1d).
@@ -118,6 +119,7 @@ The script prints `PASS`, `FAIL` or `SKIP` per check and a total in the form `pa
 | | | 12 copies of one course (duplicates removed first, so within the limit) | passes the course checks |
 | | **Application form (Group 4)** | Someone else's file used as evidence and as grading document | `403 FILES_NOT_OWNED` at **both** `fulfilled_courses[0].file` and `institutions[0].grading_file` |
 | | | Someone else's file vs. a file that doesn't exist | identical answer (no way to probe file names) |
+| | | A's own upload, removed from storage just before the submit (as the clean-up of unused files removes it) | `403 FILES_NOT_OWNED` at every place it is named; checked under the file-use lock, in the transaction that would save the application |
 | | | Three mistakes in one submit | all three in `errors`, each with its field path, in form order; the first also at the top level |
 | | | Credits as text `"5"`, `0`, `-1`, `2.3` | `400 INVALID_CREDITS` |
 | | | 60.5 ECTS / 30.5 US credit hours / 120.5 UK credits | `400 INVALID_CREDITS` with `max` 60 / 30 / 120 |
@@ -260,6 +262,7 @@ The script prints `PASS`, `FAIL` or `SKIP` per check and a total in the form `pa
 | | | Close now (reason over 300 characters / with a reason / again) | `400 REASON_TOO_LONG` / `closed_by_admin` with the reason / `409 PERIOD_NOT_OPEN` |
 | | | While closed, direct API calls: submit, save a draft, register | `403 SUBMISSIONS_CLOSED` / `403 SUBMISSIONS_CLOSED` / `403 APPLICATIONS_CLOSED` |
 | | | While closed: reply to a needs-info application; withdraw a pending one | `200` / `200`, recorded as the student |
+| | | A reply naming A's own upload, removed from storage just before | `403 FILES_NOT_OWNED`; the application unchanged (still waiting, no files) |
 | | | Reopen until: broken time, past, after the semester end, a future time | `400 INVALID_TIME` / `400 TIME_NOT_IN_FUTURE` / `400 END_BEFORE_CLOSE` / open again, reason cleared, new closing time |
 | | | Late access: no addresses, past deadline; a mixed list (good, bad format, unlisted domain, staff address) | `400` / each address answered on its own |
 | | | With late access while closed: register (other case), status, submit; revoke; revoke again | `200`, deadline shown, period check passed / refused at once (`403`) / `alreadyRevoked` |
@@ -409,6 +412,7 @@ With rate limiting, the 6 requests for the real address led to only 3 email atte
 
 | Date | Server | Result |
 |---|---|---|
+| 2026-12-29 | throwaway copy with migration 035 after `seed:dev`, the application period moved forward, started with `JOBS_DISABLED=1` (the copy shares the real files); submit and reply check their files under the file-use lock (sections 4 and 4o) | **1284 passed, 0 failed, 2 skipped** (1286 checks), twice in a row; the same two skips. No login sessions, deletion records or clean-up runs left; the two test uploads removed by the check itself |
 | 2026-12-28 | throwaway copy with migration 034 after `seed:dev`, the application period moved forward; login sessions on the server (sections 2, 4f, 4l, 6d) | **1281 passed, 0 failed, 2 skipped** (1283 checks), twice in a row; the same two skips. Every login session of the run deleted, temporary students removed |
 | 2026-12-24 | throwaway copy with migration 033 after `seed:dev`, the application period moved forward; hashed and expiring email links, resend verification (section 6c) | **1240 passed, 0 failed, 2 skipped** (1242 checks), twice in a row; the same two skips. Temporary students removed. Migration 033 also tried on a copy with an unverified student: its old link's token hashed in SQL equals the Node hash, so links already emailed keep working |
 | 2026-12-12 | throwaway copy after `seed:dev`, the application period reopened; the password rule and the login lock (section 6b) | **1222 passed, 0 failed, 2 skipped** (1224 checks), twice in a row; the same two skips. Temporary students removed, no login failures or locks left |
@@ -644,6 +648,49 @@ Every login is a row in `login_sessions` (a random UUID, the user, when it start
 
 ---
 
+## Unused uploads (`backend/utils/fileCleanup.js`, migration 035)
+
+A file is stored in the evidence bucket as soon as the student chooses it. When the form is never submitted, or its draft is deleted when the semester closes, nothing points to the file any more. Once a day the background jobs delete such files; `npm run files:cleanup -- --dry-run` shows what that would be.
+
+| A file is **kept** when | Rule |
+|---|---|
+| a submitted application names it, in any status, semester or programme | the five places of `isFileInUse` (`utils/fileOwner.js`): each course's transcript and syllabus, each institution's grading file, the old reply list, the files of a reply; written once and shared with the batch check |
+| a draft names it | `FILE_PLACES` in `utils/drafts.js` |
+| it was uploaded less than `UNUSED_FILE_MIN_AGE_DAYS` ago (required in `.env`) | a file chosen a moment ago, whose draft is not saved yet, is never removed |
+| its size or upload time can't be read, its details can't be read just before deleting, or the delete fails | kept; a failed delete undoes its record |
+| it is in the archive bucket (the term books) | that bucket is never listed |
+
+- **A database error deletes nothing.** The bucket is listed once, the drafts read once, and the applications checked in batches of 500 names (one query each); any failure stops the run before the first deletion.
+- **Checked again just before deleting.** Each batch is checked again (applications and drafts) in one transaction holding the file-use lock exclusively, then each file is recorded and deleted.
+- **A submit or reply at the same moment is safe.** Submit and reply take the same lock in shared mode before their file check, and check and save in one transaction. Either the file is still there when they check, or they refuse with `403 FILES_NOT_OWNED`: an application never points to a deleted file.
+- **Once a day:** the first job run after midnight Budapest time inserts the day into `file_cleanup_runs`; later runs that day do nothing. A failed run is tried again the next day, not every 5 minutes. `npm run jobs:run -- --now=...` skips this step (a copy of the database shares the real files).
+- **Every deletion is recorded** in `deleted_files` (bucket, stored name, uploader id from the file, size, upload and deletion time; never the file or the name the student chose), one row per file. Records and run rows are removed after `DELETED_FILE_RECORD_RETENTION_DAYS` (required in `.env`). The uploader id has no foreign key, so a record outlives the account.
+
+| Test (`backend/tests/fileCleanupRun.test.js`, `fileUse.test.js`, `fileCleanup.test.js`) | Checks |
+|---|---|
+| Used by a submitted application, each of the five places (one application already rejected) | kept, no record |
+| Named only in a draft | kept |
+| Unused, younger than the minimum age (also one day before it is reached) | kept |
+| Unused, older than the minimum age; also an old file without an uploader | deleted; recorded with the uploader (or none), size, upload time and the real deletion time |
+| A file in the archive bucket | not even listed; untouched |
+| A database error: every query, the applications check, the drafts | the run fails; nothing deleted, no record |
+| Two runs at the same moment | each file deleted once, one record each |
+| The dry run | reports count, size and the oldest; deletes nothing |
+| Age or size unreadable; the storage refusing a delete | kept; the refused one's record undone |
+| A draft naming the file by the time the lock is held; a submit holding the shared lock | kept (checked again); the deletion waits for the submit, then finds the file in use |
+| Old records; a limited run | removed after the retention days; a limited run never removes any |
+| The daily step | once per Budapest day (23:30 UTC already counts as the next day), the counts saved; skipped by limited runs and with a fake time; a failure not retried that day |
+| The batch check | each of the five places, names matched whole, one query per 500 names, a database error thrown |
+| The settings and the table rules | both required whole numbers, the backend refuses to start without them; one record per file; the run counts add up |
+
+The tests store their own small files (`file-cleanup-test-…`), limit every run to them (`onlyFiles`), and remove the files, records and temporary data at the end.
+
+| Date | Result |
+|---|---|
+| 2026-12-29 | **183 passed, 0 failed** (`npm test`, throwaway copy with migration 035), 29 of them new. Nothing left in either bucket or the database. `npm run files:cleanup -- --dry-run` on the development bucket: 83 files, 0 would be deleted (all in use or younger than 30 days); the real mode tried only on a separate empty test bucket |
+
+---
+
 ## 2. Browser checklist
 
 Run with both servers started (`backend`: `node server.js`, `frontend`: `npm start`) and the app opened at `http://localhost:3000`.
@@ -870,7 +917,9 @@ The highlighter's rules are tested in Node (`frontend/src/highlighter.js`), with
 - **Older evidence files without an owner tag.** A few files uploaded before ownership tagging can be opened by reviewers and the superadmin, but not by the student who uploaded them. No other student can open them either.
 - ~~Impersonation shows every programme's courses~~ **(fixed in admin round Group 1).** Acting as a student uses the student's own session, so the course picker shows only their programme's courses.
 - **Highlights are not verified by the server** (see "Evidence highlighter" above).
-- **Uploads from forms that are never submitted stay in storage** until a cleanup job exists (see [PLANNED.md](PLANNED.md)).
+- ~~Uploads from forms that are never submitted stay in storage~~ **(fixed, migration 035).** They are deleted once a day when no application and no draft names them and they are at least `UNUSED_FILE_MIN_AGE_DAYS` old (see "Unused uploads" above). Still true: such a file stays in storage until then, and a file in use is kept however old (see "Files of earlier semesters" below).
+- **The clean-up trusts the storage's upload time.** A file whose time can't be read is kept; a storage clock far ahead would only keep files longer, one far behind could make a file look older than it is (the minimum age is meant in days, not minutes).
+- **A draft saved at the moment of the clean-up can name a file that was just deleted.** Reading the draft back removes the missing file and tells the student (`dropped_files`), as for any missing file; submits and replies are covered by the lock.
 - **Drafts: the last save wins.** With the form open in two tabs or browsers, each saves its own state; the later save replaces the other. Opening the form again shows the last saved state. A tab left open after a submit can also save the submitted form again as a draft; submitting it a second time is refused with `ALREADY_APPLIED`. A conflict check is planned (see [PLANNED.md](PLANNED.md)).
 - **Drafts are readable by the student only, not encrypted.** They are stored in the database as JSON, like the applications themselves.
 - **A failed reminder email is not sent again.** The reminder is recorded before it is sent, so it can never go out twice; if that one email fails, the student still has the needs-info email and the deadline on screen.

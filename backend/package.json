@@ -16,7 +16,8 @@
     "jobs:run": "node scripts/runJobs.js",
     "demo:seed": "node scripts/demo.js seed",
     "demo:start": "node scripts/demo.js start",
-    "check:domains": "node scripts/domainsCheck.js"
+    "check:domains": "node scripts/domainsCheck.js",
+    "files:cleanup": "node scripts/fileCleanup.js"
   },
   "keywords": [],
   "author": "",

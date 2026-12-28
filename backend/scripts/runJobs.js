@@ -1,7 +1,8 @@
 /**
  * Runs the background jobs once, now (reviewer Group 7): the semester end, the reviewer reminders,
- * the students' deadline reminders, the overdue information requests and deleting old login
- * sessions (LOGIN_SESSION_RETENTION_DAYS). Real emails are sent.
+ * the students' deadline reminders, the overdue information requests, deleting old login
+ * sessions (LOGIN_SESSION_RETENTION_DAYS) and, once a day, unused evidence files
+ * (UNUSED_FILE_MIN_AGE_DAYS; preview them with npm run files:cleanup -- --dry-run). Real emails are sent.
  *
  *   npm run jobs:run
  *   npm run jobs:run -- --now=2027-01-31T08:00:00Z --yes      pretend it is that moment
@@ -11,6 +12,8 @@
  *
  * A fake "now" really changes that database (rejections, reminders and history are saved with that
  * time), so it asks for --yes and is refused when NODE_ENV=production. Use it on a copy.
+ * With a fake "now" the unused-files step is skipped: a copy of the database shares the real files,
+ * and a fake time would make them look old (use npm run files:cleanup for the files).
  * The run takes the same lock as the backend: if the backend is running the jobs at this moment,
  * this run is skipped (run it again a moment later).
  */
@@ -49,7 +52,8 @@ const main = async () => {
 
     const budapest = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Budapest', dateStyle: 'long', timeStyle: 'medium' }).format(now);
     console.log(`Running the background jobs on database "${process.env.DB_NAME}" at ${now.toISOString()} (${budapest} Budapest time)${nowArg ? ' [fake time]' : ''}`);
-    const run = await withJobsLock(() => runApplicationJobs({ now }));
+    if (nowArg) console.log('  (unused files are skipped with a fake time: the files are shared with the real database)');
+    const run = await withJobsLock(() => runApplicationJobs({ now, files: !nowArg }));
     if (run.skipped) stop('Skipped: another process (e.g. the backend) is running the jobs right now. Try again in a moment.');
     for (const [step, result] of Object.entries(run.result)) console.log(`  ${step}: ${result}`);
 };

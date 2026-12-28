@@ -73,4 +73,21 @@ const keepOnlyFiles = (data, keep) => {
     return { data: copy, dropped };
 };
 
-module.exports = { DRAFT_MAX_KB, DRAFT_MAX_BYTES, checkDraft, draftFileNames, keepOnlyFiles };
+/**
+ * Every file name any draft mentions (FILE_PLACES, through draftFileNames), read in one query: the
+ * clean-up of unused files keeps these (utils/fileCleanup.js). Drafts of every student, any semester.
+ * A failing query throws, so a caller never mistakes "could not read" for "no draft uses it".
+ * @param {{ query: Function }} db
+ * @returns {Promise<Set<string>>}
+ */
+const fileNamesInAllDrafts = async (db) => {
+    const { rows } = await db.query('SELECT data FROM application_drafts');
+    const names = new Set();
+    for (const { data } of rows) {
+        if (!isPlainObject(data)) continue;
+        for (const name of draftFileNames(data)) names.add(name);
+    }
+    return names;
+};
+
+module.exports = { DRAFT_MAX_KB, DRAFT_MAX_BYTES, checkDraft, draftFileNames, keepOnlyFiles, fileNamesInAllDrafts };
