@@ -4436,12 +4436,41 @@ const run = async () => {
     // public; it gives the short name and the Hungarian article from .env and nothing else
     const institution = await call('GET', 'settings/institution');
     const named = institution.body?.institution;
+    // The logo files are optional (INSTITUTION_LOGO_FILE, INSTITUTION_ICON_FILE): the answer only says
+    // whether they are configured, never where they are
+    const configured = { logo: Boolean((process.env.INSTITUTION_LOGO_FILE || '').trim()), icon: Boolean((process.env.INSTITUTION_ICON_FILE || '').trim()) };
     report(institution.status === 200 && institution.body?.success === true && named
         && Object.keys(institution.body).sort().join() === 'institution,success'
-        && Object.keys(named).sort().join() === 'articleHu,shortName'
-        && named.shortName === process.env.INSTITUTION_SHORT_NAME && named.articleHu === process.env.INSTITUTION_ARTICLE_HU,
-        'Institution setting is public: only shortName and articleHu, as in .env', `${institution.status}, ${JSON.stringify(named)}`);
+        && Object.keys(named).sort().join() === 'articleHu,hasIcon,hasLogo,shortName'
+        && named.shortName === process.env.INSTITUTION_SHORT_NAME && named.articleHu === process.env.INSTITUTION_ARTICLE_HU
+        && named.hasLogo === configured.logo && named.hasIcon === configured.icon,
+        'Institution setting is public: only shortName, articleHu, hasLogo and hasIcon, as in .env', `${institution.status}, ${JSON.stringify(named)}`);
     await expect('Institution setting ignores a stale token', call('GET', 'settings/institution', { token: expiredToken(d.studentA) }), 200);
+    // The logo and the icon: public, exactly the configured file with its type and the safety headers,
+    // or 404 LOGO_NOT_CONFIGURED and nothing else; never a path, never another file
+    for (const kind of ['logo', 'icon']) {
+        const image = await call('GET', `settings/institution/${kind}`);
+        const type = image.headers.get('content-type') || '';
+        if (configured[kind]) {
+            report(image.status === 200 && /^image\/(svg\+xml|png)$/.test(type)
+                && image.headers.get('x-content-type-options') === 'nosniff'
+                && /sandbox/.test(image.headers.get('content-security-policy') || '') && /default-src 'none'/.test(image.headers.get('content-security-policy') || '')
+                && /^public, max-age=\d+$/.test(image.headers.get('cache-control') || ''),
+                `The institution ${kind} is public: the file, its type, nosniff, a sandboxing policy and a cache header`, `${image.status} ${type}`);
+        } else {
+            report(image.status === 404 && image.code === 'LOGO_NOT_CONFIGURED' && Object.keys(image.body || {}).sort().join() === 'code,error',
+                `No institution ${kind} configured: 404 LOGO_NOT_CONFIGURED, nothing else`, `${image.status} ${image.code}`);
+        }
+        const withToken = await call('GET', `settings/institution/${kind}`, { token: A });
+        report(withToken.status === image.status, `The institution ${kind} answers the same with a token`, `${withToken.status}`);
+        await expect(`The institution ${kind} refuses POST`, call('POST', `settings/institution/${kind}`, { json: {} }), 404);
+        for (const tricky of [`settings/institution/${kind}/..%2F..%2F.env`, `settings/institution/${kind}/x.svg`, `settings/institution/${kind}.svg`, `settings/institution/%2e%2e/${kind}`]) {
+            const res = await call('GET', tricky);
+            report(res.status === 404 && !/^image\//.test(res.headers.get('content-type') || ''), `No file through ${tricky}`, `${res.status}`);
+        }
+        const leaks = JSON.stringify(image.body || '') + (image.status === 200 ? '' : JSON.stringify(image.headers.get('content-type')));
+        report(!/branding|INSTITUTION_|\/Users\/|[A-Z]:\\/.test(leaks), `The institution ${kind} answer names no path or setting`);
+    }
     // Student registrations below are all refused before anything is saved (no account, no email).
     // User management Group 1: only the Neptun code, email and password are read; the Neptun code
     // AND the email must be on the same roster row(s), and a refusal never says which one was wrong.
