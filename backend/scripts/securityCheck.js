@@ -579,7 +579,7 @@ const run = async () => {
     const A = tokenFor(d.studentA);
     const B = tokenFor(d.studentB);
     let R = tokenFor(d.reviewer); // made again in 4f: a removal ends the reviewer's login sessions
-    const S = tokenFor(d.admin);
+    let S = tokenFor(d.admin); // made again in 4l: when the race deactivates this admin, its login sessions end
     const fileB = encodeURIComponent(d.fileOfB);
 
     console.log(`Security check against ${BASE}`);
@@ -2105,6 +2105,7 @@ const run = async () => {
             report(wins === 1 && left === 1 && ['LAST_ADMIN', 'ACCOUNT_DEACTIVATED'].includes(refusal?.code),
                 'Two admins deactivating each other: exactly one succeeds, one admin stays active', `${one.status} ${one.code || ''} / ${two.status} ${two.code || ''}, active ${left}`);
             await restoreAdmin();
+            S = tokenFor(d.admin); // the race may have deactivated this admin, ending its sessions
         }
 
         // The admin list shows which programmes have no reviewer (the admin decides those)
