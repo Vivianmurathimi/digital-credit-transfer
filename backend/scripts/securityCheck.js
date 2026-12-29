@@ -4436,12 +4436,41 @@ const run = async () => {
     // public; it gives the short name and the Hungarian article from .env and nothing else
     const institution = await call('GET', 'settings/institution');
     const named = institution.body?.institution;
+    // The logo files are optional (INSTITUTION_LOGO_FILE, INSTITUTION_ICON_FILE): the answer only says
+    // whether they are configured, never where they are
+    const configured = { logo: Boolean((process.env.INSTITUTION_LOGO_FILE || '').trim()), icon: Boolean((process.env.INSTITUTION_ICON_FILE || '').trim()) };
     report(institution.status === 200 && institution.body?.success === true && named
         && Object.keys(institution.body).sort().join() === 'institution,success'
-        && Object.keys(named).sort().join() === 'articleHu,shortName'
-        && named.shortName === process.env.INSTITUTION_SHORT_NAME && named.articleHu === process.env.INSTITUTION_ARTICLE_HU,
-        'Institution setting is public: only shortName and articleHu, as in .env', `${institution.status}, ${JSON.stringify(named)}`);
+        && Object.keys(named).sort().join() === 'articleHu,hasIcon,hasLogo,shortName'
+        && named.shortName === process.env.INSTITUTION_SHORT_NAME && named.articleHu === process.env.INSTITUTION_ARTICLE_HU
+        && named.hasLogo === configured.logo && named.hasIcon === configured.icon,
+        'Institution setting is public: only shortName, articleHu, hasLogo and hasIcon, as in .env', `${institution.status}, ${JSON.stringify(named)}`);
     await expect('Institution setting ignores a stale token', call('GET', 'settings/institution', { token: expiredToken(d.studentA) }), 200);
+    // The logo and the icon: public, exactly the configured file with its type and the safety headers,
+    // or 404 LOGO_NOT_CONFIGURED and nothing else; never a path, never another file
+    for (const kind of ['logo', 'icon']) {
+        const image = await call('GET', `settings/institution/${kind}`);
+        const type = image.headers.get('content-type') || '';
+        if (configured[kind]) {
+            report(image.status === 200 && /^image\/(svg\+xml|png)$/.test(type)
+                && image.headers.get('x-content-type-options') === 'nosniff'
+                && /sandbox/.test(image.headers.get('content-security-policy') || '') && /default-src 'none'/.test(image.headers.get('content-security-policy') || '')
+                && /^public, max-age=\d+$/.test(image.headers.get('cache-control') || ''),
+                `The institution ${kind} is public: the file, its type, nosniff, a sandboxing policy and a cache header`, `${image.status} ${type}`);
+        } else {
+            report(image.status === 404 && image.code === 'LOGO_NOT_CONFIGURED' && Object.keys(image.body || {}).sort().join() === 'code,error',
+                `No institution ${kind} configured: 404 LOGO_NOT_CONFIGURED, nothing else`, `${image.status} ${image.code}`);
+        }
+        const withToken = await call('GET', `settings/institution/${kind}`, { token: A });
+        report(withToken.status === image.status, `The institution ${kind} answers the same with a token`, `${withToken.status}`);
+        await expect(`The institution ${kind} refuses POST`, call('POST', `settings/institution/${kind}`, { json: {} }), 404);
+        for (const tricky of [`settings/institution/${kind}/..%2F..%2F.env`, `settings/institution/${kind}/x.svg`, `settings/institution/${kind}.svg`, `settings/institution/%2e%2e/${kind}`]) {
+            const res = await call('GET', tricky);
+            report(res.status === 404 && !/^image\//.test(res.headers.get('content-type') || ''), `No file through ${tricky}`, `${res.status}`);
+        }
+        const leaks = JSON.stringify(image.body || '') + (image.status === 200 ? '' : JSON.stringify(image.headers.get('content-type')));
+        report(!/branding|INSTITUTION_|\/Users\/|[A-Z]:\\/.test(leaks), `The institution ${kind} answer names no path or setting`);
+    }
     // Student registrations below are all refused before anything is saved (no account, no email).
     // User management Group 1: only the Neptun code, email and password are read; the Neptun code
     // AND the email must be on the same roster row(s), and a refusal never says which one was wrong.
@@ -4555,6 +4584,22 @@ const run = async () => {
             await pool.query('UPDATE users SET reset_password_token = $2, reset_password_expires = $3 WHERE id = $1', [user.id, hashToken(token), Date.now() + minutesLeft * 60 * 1000]);
             return token;
         };
+        // Forgot password replies first and saves its link afterwards (so known and unknown addresses
+        // answer at the same moment). The stored value is read BEFORE the request, then the check waits
+        // (at most 3 s) until it differs: only then has the server's link been saved, and a link the
+        // check writes itself can no longer be overwritten by it. saved is null if none appeared.
+        const storedResetLink = async (userId) => (await pool.query(
+            'SELECT reset_password_token, reset_password_expires FROM users WHERE id = $1', [userId])).rows[0];
+        const forgotAndWait = async (user) => {
+            const earlier = (await storedResetLink(user.id)).reset_password_token;
+            const reply = await call('POST', 'forgot-password', { json: { email: user.email } });
+            for (let i = 0; i < 30; i += 1) {
+                const row = await storedResetLink(user.id);
+                if (row.reset_password_token && row.reset_password_token !== earlier) return { reply, saved: row };
+                await new Promise((r) => setTimeout(r, 100));
+            }
+            return { reply, saved: null };
+        };
 
         // Reset: the same rule, under newPassword, and the account's own email is refused
         const token = await resetLink(locked);
@@ -4592,22 +4637,36 @@ const run = async () => {
             'An unknown email: the same 401s, then the same lock', `${unknownFails.map((r) => r.status).join(',')} then ${unknownLocked.status} ${unknownLocked.code}`);
 
         // Forgot password still works during the lock, and a reset unlocks at once
-        const forgotLocked = await call('POST', 'forgot-password', { json: { email: locked.email } });
+        const { reply: forgotLocked, saved: lockedLinkSaved } = await forgotAndWait(locked);
         report(forgotLocked.status === 200 && forgotLocked.body?.message === FORGOT_MESSAGE, 'Forgot password works while locked', `${forgotLocked.status}`);
+        // The checks below reset the password with the check's own link, so they wait for the server's
+        // link first. Without one they would only fail one after another: one failure, the rest skipped.
+        const afterLockedReset = [
+            'Reset while locked',
+            'After the reset: logs in at once with the new password',
+            'Locked again (one lock row; its failures were cleared)',
+            'After the lock time: the first wrong password is a normal 401',
+            '... and the right password works',
+        ];
         const newPassword = 'a new quiet river at dusk';
-        await expect('Reset while locked', call('POST', `reset-password/${await resetLink(locked)}`, { json: { newPassword } }), 200);
-        await expect('After the reset: logs in at once with the new password', login(locked.email, newPassword), 200);
+        if (!lockedLinkSaved) {
+            report(false, afterLockedReset[0], 'the server saved no reset link within 3 s of forgot password');
+            for (const name of afterLockedReset.slice(1)) skip(name, 'the server saved no reset link');
+        } else {
+            await expect(afterLockedReset[0], call('POST', `reset-password/${await resetLink(locked)}`, { json: { newPassword } }), 200);
+            await expect(afterLockedReset[1], login(locked.email, newPassword), 200);
 
-        // The lock lasts LOGIN_LOCK_MINUTES from the failure that locked it, then the count starts
-        // from zero: the first wrong password after it is a normal 401, not a new lock
-        await failures(locked.email);
-        const lockRows = await pool.query(
-            "UPDATE rate_limit_hits SET hit_at = hit_at - make_interval(mins => $3) WHERE bucket = $1 AND key_hash = $2 RETURNING id",
-            [LOGIN_BUCKETS.LOCK, hashKey(normalizeEmail(locked.email)), LIMITS.loginLockMinutes]
-        );
-        report(lockRows.rowCount === 1, 'Locked again (one lock row; its failures were cleared)', `${lockRows.rowCount} lock row(s)`);
-        await expect('After the lock time: the first wrong password is a normal 401', login(locked.email, 'wrong again after the lock'), 401, 'INVALID_CREDENTIALS');
-        await expect('... and the right password works', login(locked.email, newPassword), 200);
+            // The lock lasts LOGIN_LOCK_MINUTES from the failure that locked it, then the count starts
+            // from zero: the first wrong password after it is a normal 401, not a new lock
+            await failures(locked.email);
+            const lockRows = await pool.query(
+                "UPDATE rate_limit_hits SET hit_at = hit_at - make_interval(mins => $3) WHERE bucket = $1 AND key_hash = $2 RETURNING id",
+                [LOGIN_BUCKETS.LOCK, hashKey(normalizeEmail(locked.email)), LIMITS.loginLockMinutes]
+            );
+            report(lockRows.rowCount === 1, afterLockedReset[2], `${lockRows.rowCount} lock row(s)`);
+            await expect(afterLockedReset[3], login(locked.email, 'wrong again after the lock'), 401, 'INVALID_CREDENTIALS');
+            await expect(afterLockedReset[4], login(locked.email, newPassword), 200);
+        }
 
         // Unverified: a wrong password says nothing about the account; the right one says "verify"
         await expect('Unverified account, wrong password: the generic 401', login(unverified.email, 'not the password at all'), 401, 'INVALID_CREDENTIALS');
@@ -4615,22 +4674,26 @@ const run = async () => {
 
         // Section 6c: the email links (migration 033). Only a hash of each token is stored, links expire.
         section('6c. Email links: hashed tokens, expiry, resend verification');
-        const raw = await pool.query('SELECT reset_password_token, reset_password_expires FROM users WHERE id = $1', [locked.id]);
-        report(raw.rows[0].reset_password_token === null, 'A used reset link is cleared', String(raw.rows[0].reset_password_token));
-        // The forgot-password request above stored a link: only its hash, valid RESET_LINK_MINUTES
+        if (lockedLinkSaved) {
+            const raw = await storedResetLink(locked.id);
+            report(raw.reset_password_token === null, 'A used reset link is cleared', String(raw.reset_password_token));
+        } else {
+            skip('A used reset link is cleared', 'the server saved no reset link (section 6b)');
+        }
+        // A forgot-password request stores a link: only its hash, valid RESET_LINK_MINUTES
         const forgotUser = await temp(`forgot-${stamp}`, true);
         const before = Date.now();
-        await call('POST', 'forgot-password', { json: { email: forgotUser.email } });
-        let stored = null;
-        for (let i = 0; i < 30 && !stored?.reset_password_token; i += 1) {
-            stored = (await pool.query('SELECT reset_password_token, reset_password_expires FROM users WHERE id = $1', [forgotUser.id])).rows[0];
-            if (!stored.reset_password_token) await new Promise((r) => setTimeout(r, 100));
-        }
+        const { saved: stored } = await forgotAndWait(forgotUser);
         const lifetime = Number(stored?.reset_password_expires) - before;
         report(/^[0-9a-f]{64}$/.test(stored?.reset_password_token || '')
             && lifetime > (LINK_LIFETIMES.resetMinutes - 1) * 60000 && lifetime <= (LINK_LIFETIMES.resetMinutes + 1) * 60000,
-        `Forgot password stores only a SHA-256 hash, valid ${LINK_LIFETIMES.resetMinutes} minutes`, `${Math.round(lifetime / 60000)} min`);
-        await expect('The stored hash itself is not a working reset link', call('POST', `reset-password/${stored?.reset_password_token}`, { json: { newPassword: 'a hash is not the link' } }), 400, 'INVALID_RESET_LINK');
+        `Forgot password stores only a SHA-256 hash, valid ${LINK_LIFETIMES.resetMinutes} minutes`,
+        stored ? `${Math.round(lifetime / 60000)} min` : 'the server saved no reset link within 3 s');
+        if (stored) {
+            await expect('The stored hash itself is not a working reset link', call('POST', `reset-password/${stored.reset_password_token}`, { json: { newPassword: 'a hash is not the link' } }), 400, 'INVALID_RESET_LINK');
+        } else {
+            skip('The stored hash itself is not a working reset link', 'the server saved no reset link');
+        }
         const expiredReset = await resetLink(forgotUser, -1);
         await expect('An expired reset link is refused', call('POST', `reset-password/${expiredReset}`, { json: { newPassword: 'too late for this link' } }), 400, 'INVALID_RESET_LINK');
         report((await pool.query('SELECT password FROM users WHERE id = $1', [forgotUser.id])).rows[0].password === hash, 'The refused resets changed nothing');

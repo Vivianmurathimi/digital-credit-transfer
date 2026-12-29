@@ -14,3 +14,8 @@ npm-debug.log*
 # Backups from npm run backup (BACKUP_DIR, default backend/backups): they hold personal data
 # (accounts, applications, uploaded files) and must never be committed
 backups/
+
+# The institution's logo files (INSTITUTION_LOGO_FILE, INSTITUTION_ICON_FILE): they belong to the
+# institution and are provided by each installation, never committed. Only the folder's README is.
+backend/branding/*
+!backend/branding/README.md

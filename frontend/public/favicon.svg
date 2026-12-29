@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- The app's own neutral icon: two opposite arrows (a transfer), no institution. Used when no
+       INSTITUTION_ICON_FILE is configured. The navy is the top bar's colour (--header-bg). -->
+  <rect width="64" height="64" rx="14" fill="#003d7c"/>
+  <g fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M14 21H45M39 14l7 7-7 7"/>
+    <path d="M50 43H19M25 36l-7 7 7 7"/>
+  </g>
+</svg>

@@ -39,3 +39,39 @@ code {
     color: var(--text-muted);
   }
 }
+
+/* The top bar (components/AppHeader.js): the institution's logo on the left, the languages on the
+   right; without a logo the languages stay on the right as before */
+.app-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 16px;
+}
+.app-header-row .institution-logo {
+  margin-right: auto;
+}
+
+/* The institution's logo, shown unchanged: only the height is set (the width follows, so the
+   proportions stay), nothing recolours, filters or outlines it. The padding is its clear space, a
+   quarter of its height on every side; nothing else is placed inside it. */
+.institution-logo {
+  flex: none;
+  padding: 9px;
+  line-height: 0;
+}
+.institution-logo img {
+  display: block;
+  height: 36px;
+  width: auto;
+  max-width: none;
+}
+@media (max-width: 640px) {
+  .institution-logo {
+    padding: 7px;
+  }
+  .institution-logo img {
+    height: 28px;
+  }
+}

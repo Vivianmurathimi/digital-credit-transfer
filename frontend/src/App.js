@@ -1,7 +1,6 @@
 import React, { useEffect } from 'react';
 
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
-import { useTranslation } from 'react-i18next';
 import Login from './components/Login';
 import Dashboard from './components/Dashboard';
 import Register from './components/Register';
@@ -10,7 +9,7 @@ import VerifyEmail from './components/VerifyEmail';
 import ResendVerification from './components/ResendVerification';
 import ForgotPassword from './components/ForgotPassword';
 import ResetPassword from './components/ResetPassword';
-import LanguageSwitcher from './components/LanguageSwitcher'; // 🆕 Import the flag UI
+import AppHeader from './components/AppHeader';
 import EmailLink from './components/EmailLink';
 import AcceptInvite from './components/AcceptInvite';
 import Notice from './components/Notice';
@@ -18,8 +17,6 @@ import { GuestOnly, RequireAuth } from './components/RouteGuards';
 import { startSessionKeeper, stopSessionKeeper } from './sessionKeeper';
 
 function App() {
-
-const { t } = useTranslation(); // 🆕 Grab the translation function
 
 // Renews the token while the user is active; logs out after 30 minutes of inactivity
 useEffect(() => {
@@ -29,12 +26,8 @@ useEffect(() => {
 return (
     <Router>
       <div className="App">
-        {/* 🆕 Updated Header with Flags and Translated Title */}
-        <header style={{ backgroundColor: 'var(--header-bg)', padding: '10px 20px', color: 'var(--text-on-primary)' }}>
-          <LanguageSwitcher />
-          <h1 style={{ textAlign: 'center', marginTop: '0' }}>{t('app_title')}</h1>
-        </header>
-        
+        {/* The dark blue top bar: the institution's logo (if configured), the languages, the title */}
+        <AppHeader />
         <Notice />
 
         <main>

@@ -6,9 +6,11 @@ const { CORS_ORIGINS } = require('./config/urls');
 // Checks the RATE_LIMIT_* settings
 require('./utils/rateLimit');
 // Checks INSTITUTION_SHORT_NAME and INSTITUTION_ARTICLE_HU, LOGIN_SESSION_RETENTION_DAYS,
-// UNUSED_FILE_MIN_AGE_DAYS and DELETED_FILE_RECORD_RETENTION_DAYS: the server refuses to start without them
+// UNUSED_FILE_MIN_AGE_DAYS and DELETED_FILE_RECORD_RETENTION_DAYS: the server refuses to start without
+// them. INSTITUTION_LOGO_FILE and INSTITUTION_ICON_FILE are optional, but a file given must be valid.
 try {
     require('./config/institution').checkInstitution();
+    require('./config/institution').checkInstitutionImages();
     require('./config/sessions').checkSessionSettings();
     require('./config/fileCleanup').checkFileCleanupSettings();
 } catch (err) {

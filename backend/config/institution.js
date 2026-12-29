@@ -10,6 +10,19 @@
 // Both are required: the server stops at start-up without them (checkInstitution in server.js).
 // They are read when a text is built, not when this file is loaded, so tools that only load the
 // email tables (frontend check:translations) work without them.
+//
+// The institution's logo files, provided by each installation (never part of the code; the usual
+// place is backend/branding/, which git ignores). Both are optional: empty means no logo.
+//
+//   INSTITUTION_LOGO_FILE    the full logo for the app's dark blue top bar: its negative (white) version
+//   INSTITUTION_ICON_FILE    the symbol only, for the browser tab
+//
+// A relative path counts from backend/, so it does not depend on where the server is started.
+// A file given must exist and be a real SVG or PNG (its content is checked, not only its name),
+// at most MAX_IMAGE_BYTES; otherwise the server refuses to start (checkInstitutionImages in server.js).
+
+const fs = require('fs');
+const path = require('path');
 
 const MAX_NAME_LENGTH = 30;
 // Safe in HTML, PDFs and an email header: no markup, quotes, backslash or line breaks
@@ -36,4 +49,62 @@ const institutionArticleHu = () => {
 // Both values, checked; called by server.js at start-up
 const checkInstitution = () => ({ shortName: institutionName(), articleHu: institutionArticleHu() });
 
-module.exports = { institutionName, institutionArticleHu, checkInstitution, MAX_NAME_LENGTH };
+// ---------- the logo files ----------
+const BACKEND_DIR = path.join(__dirname, '..');
+// Only a sanity bound against a wrong file (a logo is a few kilobytes), not a setting
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const IMAGE_SETTINGS = { logo: 'INSTITUTION_LOGO_FILE', icon: 'INSTITUTION_ICON_FILE' };
+const IMAGE_TYPES = { '.svg': 'image/svg+xml', '.png': 'image/png' };
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+// An SVG file: its first element is <svg>, after an optional byte-order mark, XML declaration,
+// comments and doctype
+const isSvg = (buffer) => {
+    const text = buffer.toString('utf8').replace(/^\uFEFF/, '')
+        .replace(/^\s*<\?xml[\s\S]*?\?>/, '')
+        .replace(/^(\s*(<!--[\s\S]*?-->|<!DOCTYPE[^>]*>))*/i, '');
+    return /^\s*<svg[\s>]/.test(text) && /<\/svg>\s*$/.test(text);
+};
+const contentMatches = (ext, buffer) => (ext === '.png' ? buffer.subarray(0, 8).equals(PNG_SIGNATURE) : isSvg(buffer));
+
+/**
+ * One of the logo files ('logo' or 'icon'), checked.
+ * @returns {null | { file: string, type: string, size: number }} null when the setting is empty;
+ *   `file` is the absolute path, `type` the content type
+ */
+const institutionImage = (kind) => {
+    const name = IMAGE_SETTINGS[kind];
+    if (!name) throw new Error(`Unknown institution image "${kind}"`);
+    const raw = (process.env[name] || '').trim();
+    if (!raw) return null;
+    if (/[\u0000-\u001f\u007f]/.test(raw)) fail(`${name} may not contain line breaks or control characters`);
+    const file = path.resolve(BACKEND_DIR, raw);
+    const ext = path.extname(file).toLowerCase();
+    if (!IMAGE_TYPES[ext]) fail(`${name} must be an .svg or .png file, got "${raw}"`);
+    let stat;
+    try {
+        stat = fs.statSync(file);
+    } catch (err) {
+        if (err.code === 'ENOENT' || err.code === 'ENOTDIR') fail(`${name}: the file "${raw}" was not found (looked for ${file})`);
+        fail(`${name}: the file "${raw}" can't be read (${err.code || err.message})`);
+    }
+    if (!stat.isFile()) fail(`${name}: "${raw}" is not a file`);
+    if (stat.size === 0) fail(`${name}: the file "${raw}" is empty`);
+    if (stat.size > MAX_IMAGE_BYTES) fail(`${name}: the file "${raw}" is larger than ${MAX_IMAGE_BYTES / (1024 * 1024)} MB`);
+    let content;
+    try {
+        content = fs.readFileSync(file);
+    } catch (err) {
+        fail(`${name}: the file "${raw}" can't be read (${err.code || err.message})`);
+    }
+    if (!contentMatches(ext, content)) fail(`${name}: "${raw}" is not a real ${ext === '.png' ? 'PNG' : 'SVG'} file (its content does not match its name)`);
+    return { file, type: IMAGE_TYPES[ext], size: stat.size };
+};
+
+// Both logo files, checked; called by server.js at start-up
+const checkInstitutionImages = () => ({ logo: institutionImage('logo'), icon: institutionImage('icon') });
+
+module.exports = {
+    institutionName, institutionArticleHu, checkInstitution, institutionImage, checkInstitutionImages,
+    MAX_NAME_LENGTH, MAX_IMAGE_BYTES,
+};

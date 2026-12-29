@@ -18,7 +18,7 @@ This document describes how the access rules of the PTE digital credit transfer 
 
 There are five parts:
 
-1. **Automated API check** (`npm run security-check`): 1286 checks against the running backend (2026-12-29).
+1. **Automated API check** (`npm run security-check`): 1286 checks against the running backend (2026-12-28).
 2. **Form rules check** (`npm run check:form-rules`): the browser's and the server's form rules give identical results (section 1b).
 3. **Background job tests** (`npm test` in `backend/`): reminders, automatic rejections and the semester end with a fake clock (section 1c).
 4. **Translation check** (`npm run check:translations` in `frontend/`): missing, unused and inconsistent texts, hard-coded English, emails (section 1d).
@@ -412,7 +412,8 @@ With rate limiting, the 6 requests for the real address led to only 3 email atte
 
 | Date | Server | Result |
 |---|---|---|
-| 2026-12-29 | throwaway copy with migration 035 after `seed:dev`, the application period moved forward, started with `JOBS_DISABLED=1` (the copy shares the real files); submit and reply check their files under the file-use lock (sections 4 and 4o) | **1284 passed, 0 failed, 2 skipped** (1286 checks), twice in a row; the same two skips. No login sessions, deletion records or clean-up runs left; the two test uploads removed by the check itself |
+| 2026-12-29 | throwaway copy with migration 035 after `seed:dev`, the application period moved forward, started with `JOBS_DISABLED=1`; with the institution's logo and icon routes. The reset-link checks in 6b and 6c now wait for the server's own link before writing theirs (forgot password saves it after replying, so it sometimes overwrote the check's link: four false failures) | **1300 passed, 0 failed, 2 skipped** (1302 checks), five times in a row; the same two skips. Also against a server that never saves a link: one failure per request and the dependent checks skipped (1292 passed, 2 failed, 8 skipped, still 1302 checks). Backend tests 193/193 |
+| 2026-12-28 | throwaway copy with migration 035 after `seed:dev`, the application period moved forward, started with `JOBS_DISABLED=1` (the copy shares the real files); submit and reply check their files under the file-use lock (sections 4 and 4o) | **1284 passed, 0 failed, 2 skipped** (1286 checks), twice in a row; the same two skips. No login sessions, deletion records or clean-up runs left; the two test uploads removed by the check itself |
 | 2026-12-28 | throwaway copy with migration 034 after `seed:dev`, the application period moved forward; login sessions on the server (sections 2, 4f, 4l, 6d) | **1281 passed, 0 failed, 2 skipped** (1283 checks), twice in a row; the same two skips. Every login session of the run deleted, temporary students removed |
 | 2026-12-24 | throwaway copy with migration 033 after `seed:dev`, the application period moved forward; hashed and expiring email links, resend verification (section 6c) | **1240 passed, 0 failed, 2 skipped** (1242 checks), twice in a row; the same two skips. Temporary students removed. Migration 033 also tried on a copy with an unverified student: its old link's token hashed in SQL equals the Node hash, so links already emailed keep working |
 | 2026-12-12 | throwaway copy after `seed:dev`, the application period reopened; the password rule and the login lock (section 6b) | **1222 passed, 0 failed, 2 skipped** (1224 checks), twice in a row; the same two skips. Temporary students removed, no login failures or locks left |
@@ -687,7 +688,7 @@ The tests store their own small files (`file-cleanup-test-…`), limit every run
 
 | Date | Result |
 |---|---|
-| 2026-12-29 | **183 passed, 0 failed** (`npm test`, throwaway copy with migration 035), 29 of them new. Nothing left in either bucket or the database. `npm run files:cleanup -- --dry-run` on the development bucket: 83 files, 0 would be deleted (all in use or younger than 30 days); the real mode tried only on a separate empty test bucket |
+| 2026-12-28 | **183 passed, 0 failed** (`npm test`, throwaway copy with migration 035), 29 of them new. Nothing left in either bucket or the database. `npm run files:cleanup -- --dry-run` on the development bucket: 83 files, 0 would be deleted (all in use or younger than 30 days); the real mode tried only on a separate empty test bucket |
 
 ---
 
@@ -866,10 +867,10 @@ Run with both servers started (`backend`: `node server.js`, `frontend`: `npm sta
 
 | # | Test | Steps | Expected | Result |
 |---|---|---|---|---|
-| B120 | Logout ends the session on the server | Log in, copy `localStorage.getItem('token')`, Log out, log in again, `localStorage.setItem('token', '<the copied token>')`, reload | Login page with "Your session has ended. Please log in again." | **passed** (2026-12-29) |
-| B121 | A reset ends the other logins | Log in as the same user in two browsers; reset the password from "Forgot password" (Mailpit) in one; click anything in the other | Login page with "Your session has ended. Please log in again." | **passed** (2026-12-29) |
-| B122 | Draft saved before Log out | Type into the application form, click Log out straight away, log in again | The form is restored | **passed** (2026-12-29) |
-| B123 | Log out without the server | Log in, stop the backend, click Log out | Login page at once (after at most a few seconds), no error | **passed** (2026-12-29) |
+| B120 | Logout ends the session on the server | Log in, copy `localStorage.getItem('token')`, Log out, log in again, `localStorage.setItem('token', '<the copied token>')`, reload | Login page with "Your session has ended. Please log in again." | **passed** (2026-12-28) |
+| B121 | A reset ends the other logins | Log in as the same user in two browsers; reset the password from "Forgot password" (Mailpit) in one; click anything in the other | Login page with "Your session has ended. Please log in again." | **passed** (2026-12-28) |
+| B122 | Draft saved before Log out | Type into the application form, click Log out straight away, log in again | The form is restored | **passed** (2026-12-28) |
+| B123 | Log out without the server | Log in, stop the backend, click Log out | Login page at once (after at most a few seconds), no error | **passed** (2026-12-28) |
 
 ---
 
