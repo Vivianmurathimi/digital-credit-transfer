@@ -8,13 +8,14 @@ import http, { API_PREFIX } from './http';
 // The answer also says whether the backend has the institution's logo files (hasLogo, hasIcon);
 // the files themselves come from the two public routes below.
 let loaded = false;
-let current = { hasLogo: false, hasIcon: false };
+let current = { shortName: '', hasLogo: false, hasIcon: false };
 
 export const INSTITUTION_LOGO_URL = `${API_PREFIX}/settings/institution/logo`;
 export const INSTITUTION_ICON_URL = `${API_PREFIX}/settings/institution/icon`;
 
-// Whether the top bar can show the institution's logo (App.js)
+// Whether the top bar can show the institution's logo, and its alt text (components/AppHeader.js)
 export const hasInstitutionLogo = () => current.hasLogo;
+export const institutionShortName = () => current.shortName;
 
 // The tab shows the institution's symbol instead of the app's neutral icon (public/index.html).
 // Switched only once the image has loaded, so a missing or broken file leaves the neutral icon.
@@ -36,7 +37,7 @@ const setTitle = () => {
 
 export const applyInstitution = ({ shortName, articleHu, hasLogo = false, hasIcon = false }) => {
     i18n.options.interpolation.defaultVariables = { institution: shortName, institutionArticle: articleHu };
-    current = { hasLogo: hasLogo === true, hasIcon: hasIcon === true };
+    current = { shortName, hasLogo: hasLogo === true, hasIcon: hasIcon === true };
     loaded = true;
     setTitle();
     if (current.hasIcon) showInstitutionIcon();
