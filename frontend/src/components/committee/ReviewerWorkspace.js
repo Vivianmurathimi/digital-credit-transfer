@@ -6,7 +6,8 @@ import CommitteeDashboard from './CommitteeDashboard';
 
 // A reviewer's screen (round 2 Group 2). Someone who is a reviewer AND sits on a committee (an
 // account with both kinds of link) gets a switch between "Reviewer" and "Committee". Whether they
-// have committee links is asked from the server (GET /api/committee/me: 403 without any).
+// have committee links is asked from the server (GET /api/committee/me: 403 without any). That 403
+// is the expected answer for most reviewers, so it shows no "not allowed" banner (refusalExpected).
 const ReviewerWorkspace = () => {
     const { t } = useTranslation();
     const [onCommittee, setOnCommittee] = useState(false);
@@ -14,7 +15,7 @@ const ReviewerWorkspace = () => {
 
     useEffect(() => {
         let current = true;
-        http.get('committee/me').json()
+        http.get('committee/me', { context: { refusalExpected: true } }).json()
             .then((data) => { if (current) setOnCommittee((data.programmes || []).length > 0); })
             .catch(() => { if (current) setOnCommittee(false); });
         return () => { current = false; };

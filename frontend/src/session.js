@@ -137,13 +137,14 @@ export const clearSession = (reasonCode = null) => {
 /**
  * Shared reaction to a failed request, used by the ky client (src/http.js):
  * - 401: log out with the reason, EXCEPT a wrong password on the login page (INVALID_CREDENTIALS)
- * - 403 FORBIDDEN_ROLE: generic "You are not allowed to do this." banner
+ * - 403 FORBIDDEN_ROLE: generic "You are not allowed to do this." banner, unless the request only
+ *   asked whether something is allowed (refusalExpected, e.g. "am I on a committee?")
  * - every other error is left to the page, which shows its own translated message
  */
-export const handleAuthFailure = (status, code) => {
+export const handleAuthFailure = (status, code, { refusalExpected = false } = {}) => {
     if (status === 401 && code !== 'INVALID_CREDENTIALS') {
         clearSession(code);
-    } else if (status === 403 && code === 'FORBIDDEN_ROLE') {
+    } else if (status === 403 && code === 'FORBIDDEN_ROLE' && !refusalExpected) {
         showNotice('FORBIDDEN_ROLE');
     }
 };
