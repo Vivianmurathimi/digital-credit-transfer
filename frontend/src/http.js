@@ -40,12 +40,14 @@ const http = ky.create({
         ],
 
         // 401 -> log out (except a wrong password); 403 FORBIDDEN_ROLE -> "not allowed" banner.
-        // Not for POST /logout itself: logout.js logs out in its own way, whatever the answer
+        // Not for POST /logout itself: logout.js logs out in its own way, whatever the answer.
+        // A request that only asks whether something is allowed passes { context: { refusalExpected: true } }:
+        // its 403 is an answer the page handles, not an error, so no banner (a 401 still logs out).
         afterResponse: [
-            async ({ request, response }) => {
+            async ({ request, options, response }) => {
                 if (new URL(request.url).pathname.endsWith('/api/logout')) return;
                 if (response.status === 401 || response.status === 403) {
-                    handleAuthFailure(response.status, await readErrorCode(response));
+                    handleAuthFailure(response.status, await readErrorCode(response), { refusalExpected: options.context.refusalExpected === true });
                 }
             },
         ],
