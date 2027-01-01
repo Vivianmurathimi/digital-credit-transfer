@@ -37,6 +37,8 @@ const { periodFor } = require('./applicationPeriod');
 //                        not among their rows in the file
 //     Programmes not in the file, and skipped ones, are not compared (notCompared). The admin ticks who
 //     really left; the import marks only those rows (left_at, left_by), never anyone else.
+//   - A row that left becomes current again when the student comes back in an import, a manual add
+//     or an approved request ("returned"; left_at and left_by are cleared).
 //   - Never deletes a roster row and never deactivates an account.
 //   - A row is refused (shown as an error, the others still go in) when its email's domain is not
 //     on the admin's list, the email belongs to another account (a student with another Neptun
@@ -214,7 +216,9 @@ const resolveRosterProgrammes = (programmes, file, answers = {}) => {
 
 /**
  * @param {Array<{ row, neptun_code, name, email, programme_id }>} entries  normalised and checked by checkPerson
- * @returns {Promise<object>} { saves, newRows, updatedRows, unchanged, otherRowsUpdated, accountChanges, people, errors }
+ * @returns {Promise<object>} { saves, newRows, updatedRows, returnedRows, unchanged, otherRowsUpdated, accountChanges, people, errors }
+ *   returnedRows: rows the student had left (left_at set) that become current again (with `before`
+ *   when the name or email changes too); counted only there, not as updated or unchanged
  *   errors: { row, neptun_code, programme_id, code, field }
  */
 const planRoster = async (db, entries) => {
@@ -237,7 +241,7 @@ const planRoster = async (db, entries) => {
     const emails = [...new Set(unique.map((e) => e.email))];
 
     const [rosterRows, accounts, emailOwners, emailOnRoster, domains] = await Promise.all([
-        db.query('SELECT id, neptun_code, name, email, programme_id, last_seen_semester_id FROM student_roster WHERE neptun_code = ANY($1)', [neptuns]),
+        db.query('SELECT id, neptun_code, name, email, programme_id, last_seen_semester_id, left_at FROM student_roster WHERE neptun_code = ANY($1)', [neptuns]),
         db.query("SELECT id, neptun_code, name, email, preferred_language FROM users WHERE role = 'student' AND neptun_code = ANY($1)", [neptuns]),
         db.query('SELECT id, email, role, neptun_code FROM users WHERE email = ANY($1)', [emails]),
         db.query('SELECT DISTINCT neptun_code, email FROM student_roster WHERE email = ANY($1)', [emails]),
@@ -248,6 +252,7 @@ const planRoster = async (db, entries) => {
     const saves = [];
     const newRows = [];
     const updatedRows = [];
+    const returnedRows = [];
     const unchanged = [];
     const otherRowsUpdated = [];
     const accountChanges = [];
@@ -276,8 +281,10 @@ const planRoster = async (db, entries) => {
             saves.push(e);
             const existing = theirRows.find((r) => r.programme_id === e.programme_id);
             const item = { row: e.row, neptun_code: neptun, programme_id: e.programme_id, name, email };
+            const changed = existing && (existing.name !== name || existing.email !== email);
             if (!existing) newRows.push(item);
-            else if (existing.name !== name || existing.email !== email) updatedRows.push({ ...item, before: { name: existing.name, email: existing.email } });
+            else if (existing.left_at) returnedRows.push({ ...item, left_at: existing.left_at, ...(changed ? { before: { name: existing.name, email: existing.email } } : {}) });
+            else if (changed) updatedRows.push({ ...item, before: { name: existing.name, email: existing.email } });
             else unchanged.push(item);
         }
         // Their rows in other programmes follow the person's name and email
@@ -286,7 +293,7 @@ const planRoster = async (db, entries) => {
             if (r.name !== name || r.email !== email) otherRowsUpdated.push({ neptun_code: neptun, programme_id: r.programme_id, before: { name: r.name, email: r.email }, after });
         }
     }
-    return { saves, newRows, updatedRows, unchanged, otherRowsUpdated, accountChanges, people, errors };
+    return { saves, newRows, updatedRows, returnedRows, unchanged, otherRowsUpdated, accountChanges, people, errors };
 };
 
 /**
@@ -301,6 +308,8 @@ const applyPlan = async (client, plan, semesterId, source) => {
              VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT ON CONSTRAINT student_roster_neptun_programme_key
              DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email, updated_at = now(),
+                 -- a student who left and is back: current again
+                 left_at = NULL, left_by = NULL,
                  -- information only: without a current semester the last one stays
                  last_seen_semester_id = COALESCE(EXCLUDED.last_seen_semester_id, student_roster.last_seen_semester_id)`,
             [e.neptun_code, e.name, e.email, e.programme_id, semesterId, source]
@@ -337,7 +346,7 @@ const applyPlan = async (client, plan, semesterId, source) => {
     }
     return {
         summary: {
-            added: plan.newRows.length, updated: plan.updatedRows.length, seenAgain: plan.unchanged.length,
+            added: plan.newRows.length, updated: plan.updatedRows.length, returned: plan.returnedRows.length, seenAgain: plan.unchanged.length,
             otherRowsUpdated, accountsUpdated: plan.accountChanges.length, emailsChanged: notices.length, refused: plan.errors.length,
         },
         notices,
@@ -470,7 +479,7 @@ const buildRosterPreview = async (db, { mode, semesterId = null }, file, answers
     for (const g of used) {
         let group = groups.find((x) => x.programme.id === g.programme.id);
         if (!group) {
-            group = { programme: g.programme, fileCodes: [], newRows: [], updatedRows: [], unchanged: 0, errors: [] };
+            group = { programme: g.programme, fileCodes: [], newRows: [], updatedRows: [], returnedRows: [], unchanged: 0, errors: [] };
             groups.push(group);
         }
         group.fileCodes.push({ code: g.code, name: g.name, decision: g.decision, aliasToSave: !!g.saveAlias });
@@ -478,6 +487,7 @@ const buildRosterPreview = async (db, { mode, semesterId = null }, file, answers
     const groupOf = (programmeId) => groups.find((x) => x.programme.id === programmeId);
     for (const r of plan.newRows) groupOf(r.programme_id).newRows.push(r);
     for (const r of plan.updatedRows) groupOf(r.programme_id).updatedRows.push(r);
+    for (const r of plan.returnedRows) groupOf(r.programme_id).returnedRows.push(r);
     for (const r of plan.unchanged) groupOf(r.programme_id).unchanged += 1;
     for (const e of plan.errors) groupOf(e.programme_id).errors.push(e);
     const byId = new Map(programmes.map((p) => [p.id, programmeOf(p)]));
@@ -492,7 +502,7 @@ const buildRosterPreview = async (db, { mode, semesterId = null }, file, answers
         errors: file.errors,
         aliasesToSave: used.filter((g) => g.saveAlias).map((g) => ({ code: g.code, programme_id: g.programme.id })),
         totals: {
-            added: plan.newRows.length, updated: plan.updatedRows.length, seenAgain: plan.unchanged.length,
+            added: plan.newRows.length, updated: plan.updatedRows.length, returned: plan.returnedRows.length, seenAgain: plan.unchanged.length,
             refused: plan.errors.length + file.errors.length, skipped: skipped.reduce((n, g) => n + g.rows, 0),
             accountsUpdated: plan.accountChanges.length, possibleLeavers: possibleLeavers.length,
         },
@@ -578,7 +588,8 @@ const checkRosterEntry = (input) => {
  * changes an existing student's email: an email that differs from their account's or their roster
  * rows' is refused (EMAIL_DIFFERS_FROM_EXISTING).
  * @param {{ source?: 'manual' | 'request' }} options
- * @returns {Promise<{ error?: Array, outcome?: 'added' | 'updated' | 'seen_again', summary?, notices? }>}
+ * @returns {Promise<{ error?: Array, outcome?: 'added' | 'returned' | 'updated' | 'seen_again', summary?, notices? }>}
+ *   returned: the student had left this programme and is current again
  */
 const addRosterEntry = async (client, semesterId, input, { source = 'manual' } = {}) => {
     const checked = checkRosterEntry(input);
@@ -605,7 +616,7 @@ const addRosterEntry = async (client, semesterId, input, { source = 'manual' } =
     }
     const outcome = await applyPlan(client, plan, semesterId, source);
     if (outcome.error) return outcome;
-    const kind = plan.newRows.length ? 'added' : (plan.updatedRows.length ? 'updated' : 'seen_again');
+    const kind = plan.newRows.length ? 'added' : plan.returnedRows.length ? 'returned' : (plan.updatedRows.length ? 'updated' : 'seen_again');
     return { outcome: kind, summary: outcome.summary, notices: outcome.notices, entry };
 };
 

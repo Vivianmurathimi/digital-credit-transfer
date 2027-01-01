@@ -140,7 +140,7 @@ test('two programmes: an ambiguous and an unknown one stop it; answered, the pre
     ]);
     assert.deepEqual(ready.groups[1].fileCodes.map((c) => [c.code, c.decision, c.aliasToSave]), [[CODE.B, 'match', false], [UNKNOWN.sameName, 'mapped', true]]);
     assert.deepEqual(ready.skipped.map((g) => [g.code, g.rows]), [[UNKNOWN.nothing, 1]]);
-    assert.deepEqual(ready.totals, { added: 4, updated: 0, seenAgain: 0, refused: 0, skipped: 1, accountsUpdated: 0, possibleLeavers: 0 });
+    assert.deepEqual(ready.totals, { added: 4, updated: 0, returned: 0, seenAgain: 0, refused: 0, skipped: 1, accountsUpdated: 0, possibleLeavers: 0 });
 
     const done = await importFile(S1, csv(rows), answers);
     assert.deepEqual([done.summary.added, done.summary.aliasesSaved, done.summary.skipped], [4, 1, 1]);
@@ -159,7 +159,7 @@ test('the same file again changes nothing but last seen; a student missing from 
     const answers = { [UNKNOWN.nothing]: 'skip' }; // not in this file: ignored
     const again = await preview(S2, csv(rows), answers);
     assert.equal(again.ready, true, 'the saved code matches by itself now');
-    assert.deepEqual(again.totals, { added: 0, updated: 0, seenAgain: 3, refused: 0, skipped: 0, accountsUpdated: 0, possibleLeavers: 0 });
+    assert.deepEqual(again.totals, { added: 0, updated: 0, returned: 0, seenAgain: 3, refused: 0, skipped: 0, accountsUpdated: 0, possibleLeavers: 0 });
 
     const codes = [neptun(10), neptun(11), neptun(12), neptun(13)];
     const snapshot = async () => (await Promise.all(codes.map(rowsOf))).flat();
@@ -365,4 +365,38 @@ test('leavers: full marks only the ticked rows (with who and when); an id not on
     const again = await importFile(S1, file, {}, 'full', [], admin.id);
     assert.equal(again.summary.left, 0);
     assert.deepEqual(await leftInM(), [who.n2]);
+});
+
+test('returned: a student who left is current again after an import, a manual add or an approved request', async () => {
+    const admin = await account({ email: mail('roster-admin-2'), role: 'superadmin' });
+    const who = { r1: neptun(80), r2: neptun(81), r3: neptun(82) };
+    for (const [key, code] of Object.entries(who)) {
+        await add(S1, { neptun_code: code, name: `Returning ${key}`, email: mail(`returning-${key}`), programme_id: P.L });
+    }
+    const markLeft = (code) => pool.query('UPDATE student_roster SET left_at = now(), left_by = $2 WHERE neptun_code = $1 AND programme_id = $3', [code, admin.id, P.L]);
+    const state = async (code) => (await pool.query('SELECT left_at, left_by FROM student_roster WHERE neptun_code = $1 AND programme_id = $2', [code, P.L])).rows[0];
+    for (const code of Object.values(who)) await markLeft(code);
+
+    // The import: r1 back (with a new name), counted as returned, not as updated
+    const file = csv([[who.r1, 'Returning r1 Again', mail('returning-r1'), CODE.L, NAME.L]]);
+    const shown = await preview(S2, file, {});
+    const group = shown.groups.find((g) => g.programme.id === P.L);
+    assert.deepEqual(group.returnedRows.map((r) => [r.neptun_code, r.before?.name]), [[who.r1, 'Returning r1']]);
+    assert.deepEqual([shown.totals.returned, shown.totals.updated, shown.totals.seenAgain], [1, 0, 0]);
+    const done = await importFile(S2, file, {});
+    assert.deepEqual([done.summary.returned, done.summary.updated, done.summary.seenAgain], [1, 0, 0]);
+    assert.deepEqual(await state(who.r1), { left_at: null, left_by: null });
+    assert.deepEqual((await rowsOf(who.r1)).map((r) => [r.name, r.last_seen_semester_id]), [['Returning r1 Again', S2]]);
+
+    // By hand, and by an approved request (the same function, source 'request')
+    assert.equal((await add(S2, { neptun_code: who.r2, name: 'Returning r2', email: mail('returning-r2'), programme_id: P.L })).outcome, 'returned');
+    assert.deepEqual(await state(who.r2), { left_at: null, left_by: null });
+    const viaRequest = await inTransaction((client) => addRosterEntry(client, S2, { neptun_code: who.r3, name: 'Returning r3', email: mail('returning-r3'), programme_id: P.L }, { source: 'request' }));
+    assert.equal(viaRequest.outcome, 'returned');
+    assert.deepEqual(await state(who.r3), { left_at: null, left_by: null });
+    assert.equal((await add(S2, { neptun_code: who.r3, name: 'Returning r3', email: mail('returning-r3'), programme_id: P.L })).outcome, 'seen_again', 'once current, only seen again');
+
+    // Back means eligible again
+    const student = await account({ neptunCode: who.r1, email: mail('returning-r1') });
+    assert.deepEqual((await eligibleProgrammes(pool, student.id, S2)).map((p) => p.id), [P.L]);
 });
