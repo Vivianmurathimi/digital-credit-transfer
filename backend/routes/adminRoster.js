@@ -6,13 +6,13 @@ const requireRole = require('../middleware/requireRole');
 const { requireIdParam, jsonField } = require('../utils/validate');
 const sendError = require('../utils/sendError');
 const inTransaction = require('../utils/transaction');
-const { importSemester } = require('../utils/semesters');
 const { receiveImportFile, MAX_MB } = require('../utils/neptun/readFile');
-const { readRosterFile, buildRosterPreview, applyRoster, addRosterEntry, lockRoster, currentSemesterId } = require('../utils/roster');
+const { readRosterFile, buildRosterPreview, applyRoster, addRosterEntry, lockRoster, currentSemesterId, IMPORT_MODES } = require('../utils/roster');
 const { sendEmailChangedNotice, sendAccessDecision } = require('../utils/rosterEmails');
 
 // The student roster on the admin side (user management Group 1), superadmin only:
-//   POST /api/admin/roster/preview                   the import file: what it would change (saves nothing)
+//   POST /api/admin/roster/preview                   the import file (mode add | full): what it would change and who
+//                                                    may have left (saves nothing)
 //   POST /api/admin/roster/import                    the same file, saved (one transaction)
 //   POST /api/admin/roster/students                  one student by hand, stamped with the current semester
 //   DELETE /api/admin/roster/:id                     remove one programme row of a student
@@ -71,27 +71,44 @@ const sendFileError = (res, file) => {
 // The import
 // ---------------------------------------------------------------------------------------------
 
-// POST /api/admin/roster/preview (multipart: file, semester_id, answers?)
+// The import's mode (required): 'add' only adds and updates; 'full' also lists the students of the
+// file's programmes who are not in it (utils/roster.js, possibleLeavers)
+const readMode = (req, res) => {
+    const { mode } = req.body;
+    if (IMPORT_MODES.includes(mode)) return mode;
+    sendError(res, 400, 'INVALID_MODE', 'Choose how to import: add or full', { field: 'mode' });
+    return null;
+};
+// The semester the rows are stamped with (information only since migration 036): the current one, or none
+const currentSemester = async (db) => {
+    const id = await currentSemesterId(db);
+    return id ? (await db.query('SELECT id, name, status FROM semesters WHERE id = $1', [id])).rows[0] || null : null;
+};
+
+// POST /api/admin/roster/preview (multipart: file, mode, answers?)
 router.post('/admin/roster/preview', ...adminOnly, receiveImportFile, async (req, res) => {
+    const mode = readMode(req, res);
+    if (!mode) return undefined;
     const answers = readAnswers(req, res);
     if (!answers) return undefined;
     try {
-        const { semester, error } = await importSemester(pool, req.body.semester_id);
-        if (error) return sendError(res, error[0], error[1], error[2], { field: error[3] });
+        const semester = await currentSemester(pool);
         const file = await readRosterFile(req.file.buffer);
         if (file.fileError) return sendFileError(res, file);
-        const preview = await buildRosterPreview(pool, semester.id, file, answers);
+        const preview = await buildRosterPreview(pool, { mode, semesterId: semester ? semester.id : null }, file, answers);
         if (preview.error) return sendRefusal(res, preview);
-        return res.json({ success: true, semester, preview });
+        return res.json({ success: true, currentSemester: semester, preview });
     } catch (err) {
         console.error('❌ Roster preview error:', err.message);
         return sendError(res, 500, 'SERVER_ERROR', 'Could not read the file');
     }
 });
 
-// POST /api/admin/roster/import (multipart: file, semester_id, hash, answers?)
+// POST /api/admin/roster/import (multipart: file, mode, hash, answers?)
 // The same file again: its hash must match the preview the admin confirmed.
 router.post('/admin/roster/import', ...adminOnly, receiveImportFile, async (req, res) => {
+    const mode = readMode(req, res);
+    if (!mode) return undefined;
     const answers = readAnswers(req, res);
     if (!answers) return undefined;
     try {
@@ -99,9 +116,8 @@ router.post('/admin/roster/import', ...adminOnly, receiveImportFile, async (req,
         if (file.fileError) return sendFileError(res, file);
         if (req.body.hash !== file.hash) return sendError(res, 409, 'PREVIEW_MISMATCH', 'This is not the file that was previewed: preview it again', { field: 'file' });
         const result = await inRefusableTransaction(async (client) => {
-            const { semester, error } = await importSemester(client, req.body.semester_id, { lock: true });
-            if (error) return { error };
-            return applyRoster(client, semester.id, file, answers, { actorId: req.actor.id });
+            const semester = await currentSemester(client);
+            return applyRoster(client, { mode, semesterId: semester ? semester.id : null }, file, answers, { actorId: req.actor.id });
         });
         if (result.error) return sendRefusal(res, result);
         res.json({ success: true, summary: result.summary });
