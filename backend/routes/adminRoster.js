@@ -14,9 +14,10 @@ const { sendEmailChangedNotice, sendAccessDecision } = require('../utils/rosterE
 //   POST /api/admin/roster/preview                   the import file (mode add | full): what it would change and who
 //                                                    may have left (saves nothing)
 //   POST /api/admin/roster/import                    the same file, saved (one transaction)
-//   POST /api/admin/roster/students                  one student by hand, stamped with the current semester
+//   POST /api/admin/roster/students                  one student by hand (stamped with the current semester, if any)
 //   DELETE /api/admin/roster/:id                     remove one programme row of a student
-//   POST /api/admin/roster/:id/unstamp               take a row off the current semester's list
+//   POST /api/admin/roster/:id/leave                 the student left that programme (left_at, left_by)
+//   POST /api/admin/roster/:id/return                the student is back: current again
 //   GET  /api/admin/access-requests?status=          the queue (open by default)
 //   POST /api/admin/access-requests/:id/approve      adds the roster row; emails the person
 //   POST /api/admin/access-requests/:id/reject       with a reason; emails the person
@@ -153,8 +154,8 @@ router.post('/admin/roster/import', ...adminOnly, receiveImportFile, async (req,
 router.post('/admin/roster/students', ...adminOnly, async (req, res) => {
     try {
         const result = await inRefusableTransaction(async (client) => {
+            // Migration 036: a current row is enough to apply, so no semester is needed (the stamp is information only)
             const semesterId = await currentSemesterId(client);
-            if (!semesterId) return { error: [409, 'NO_CURRENT_SEMESTER', 'There is no semester to put the student on the list for'] };
             const added = await addRosterEntry(client, semesterId, req.body || {}, { source: 'manual' });
             return added.error ? added : { ...added, semesterId };
         });
@@ -185,28 +186,34 @@ router.delete('/admin/roster/:id', ...adminOnly, requireIdParam('id'), async (re
     }
 });
 
-// POST /api/admin/roster/:id/unstamp: the row stays, but is no longer on the current semester's
-// list (the student cannot start an application for that programme this semester)
-router.post('/admin/roster/:id/unstamp', ...adminOnly, requireIdParam('id'), async (req, res) => {
+// POST /api/admin/roster/:id/leave and /return: the student left that programme, or is back. Only the
+// row changes (left_at and left_by; /return clears both): applications, drafts and accounts never do.
+// A row that left no longer lets the student register or start an application for that programme.
+const setLeft = (left) => async (req, res) => {
     try {
         const result = await inTransaction(async (client) => {
             await lockRoster(client);
-            const row = (await client.query('SELECT id, last_seen_semester_id FROM student_roster WHERE id = $1', [req.ids.id])).rows[0];
+            const row = (await client.query('SELECT id, left_at FROM student_roster WHERE id = $1 FOR UPDATE', [req.ids.id])).rows[0];
             if (!row) return { error: [404, 'ROSTER_ROW_NOT_FOUND', 'This row is not on the student list'] };
-            const semesterId = await currentSemesterId(client);
-            if (!semesterId || row.last_seen_semester_id !== semesterId) {
-                return { error: [409, 'NOT_STAMPED_THIS_SEMESTER', 'This row is not on the current semester\'s list'] };
-            }
-            await client.query('UPDATE student_roster SET last_seen_semester_id = NULL, updated_at = now() WHERE id = $1', [row.id]);
-            return { done: true };
+            if (left && row.left_at) return { error: [409, 'ALREADY_LEFT', 'This student has already left this programme'] };
+            if (!left && !row.left_at) return { error: [409, 'NOT_LEFT', 'This student is current in this programme'] };
+            const saved = (await client.query(
+                left
+                    ? 'UPDATE student_roster SET left_at = now(), left_by = $2, updated_at = now() WHERE id = $1 RETURNING left_at'
+                    : 'UPDATE student_roster SET left_at = NULL, left_by = NULL, updated_at = now() WHERE id = $1 RETURNING left_at',
+                left ? [row.id, req.actor.id] : [row.id]
+            )).rows[0];
+            return { left_at: saved.left_at };
         });
         if (result.error) return sendError(res, result.error[0], result.error[1], result.error[2]);
-        return res.json({ success: true });
+        return res.json({ success: true, left_at: result.left_at });
     } catch (err) {
-        console.error('❌ Roster unstamp error:', err.message);
+        console.error(`❌ Roster ${left ? 'leave' : 'return'} error:`, err.message);
         return sendError(res, 500, 'SERVER_ERROR', 'Could not change the row');
     }
-});
+};
+router.post('/admin/roster/:id/leave', ...adminOnly, requireIdParam('id'), setLeft(true));
+router.post('/admin/roster/:id/return', ...adminOnly, requireIdParam('id'), setLeft(false));
 
 // ---------------------------------------------------------------------------------------------
 // Requests for access
@@ -247,8 +254,9 @@ router.get('/admin/access-requests', ...adminOnly, async (req, res) => {
     }
 });
 
-// POST /api/admin/access-requests/:id/approve: the roster row for the current semester, with the
-// manual add's checks (an existing student's email is never changed). Refused: the request stays open.
+// POST /api/admin/access-requests/:id/approve: the roster row (current; stamped with the current
+// semester, if any), with the manual add's checks (an existing student's email is never changed).
+// Refused: the request stays open.
 router.post('/admin/access-requests/:id/approve', ...adminOnly, requireIdParam('id'), async (req, res) => {
     try {
         const result = await inRefusableTransaction(async (client) => {
@@ -256,7 +264,6 @@ router.post('/admin/access-requests/:id/approve', ...adminOnly, requireIdParam('
             if (!request) return { error: [404, 'REQUEST_NOT_FOUND', 'Request not found'] };
             if (request.status !== 'open') return { error: [409, 'REQUEST_ALREADY_DECIDED', 'This request has already been decided'] };
             const semesterId = await currentSemesterId(client);
-            if (!semesterId) return { error: [409, 'NO_CURRENT_SEMESTER', 'There is no semester to put the student on the list for'] };
             const added = await addRosterEntry(client, semesterId, request, { source: 'request' });
             if (added.error) return added;
             await client.query("UPDATE access_requests SET status = 'approved', decided_by = $2, decided_at = now() WHERE id = $1", [request.id, req.actor.id]);
