@@ -1328,6 +1328,7 @@ const StudentDashboard = ({ userId }) => {
                             {activeUploadId === course.id && (
                                 <div style={{ backgroundColor: 'var(--surface-2)', padding: '15px', border: '2px dashed var(--blue)', borderRadius: '5px', marginTop: '15px' }}>
                                     <h4 style={{ marginTop: 0 }}>{t('student_upload_evidence_title')}</h4>
+                                    <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '0 0 8px 0' }}>{t('student_upload_evidence_hint')}</p>
                                     <input type="file" accept={ACCEPT} onChange={(e) => handleFileSelect(e, false)} />
                                     <p style={{ fontSize: '12px', color: 'var(--text-muted)', margin: '4px 0 0 0' }}>{t('student_file_hint', { max: MAX_MB.highlighterOriginal })}</p>
                                     
