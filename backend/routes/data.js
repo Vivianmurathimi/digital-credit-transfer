@@ -60,14 +60,15 @@ router.get('/me', verifyToken, async (req, res) => {
         const user = result.rows[0];
 
         // A student's programmes are their roster rows (user management Group 1), each saying whether
-        // they may apply for it now (stamped with the semester a new application would go to)
+        // they may apply for it now: a current row (left_at IS NULL, migration 036) of an active
+        // programme, while there is a semester a new application would go to
         let programmes = [];
         if (user.role === 'student') {
             const period = await periodFor(pool, { userId: req.user.id });
             const semester = period.submitSemester || period.semester;
             programmes = (await rosterProgrammesOf(pool, req.user.id)).map((p) => ({
                 code: p.code, name_en: p.name_en, name_hu: p.name_hu, name_de: p.name_de,
-                canApply: !!semester && p.last_seen_semester_id === semester.id && p.status === 'active',
+                canApply: !!semester && p.left_at === null && p.status === 'active',
             }));
         }
         res.json({ success: true, user: { ...user, programmes } });

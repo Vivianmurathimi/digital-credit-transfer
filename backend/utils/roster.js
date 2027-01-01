@@ -6,13 +6,14 @@ const { domainOf, isValidDomain } = require('./domains');
 const { periodFor } = require('./applicationPeriod');
 
 // The student roster (user management Group 1; migration 032): who may register, and for which
-// programmes they may apply in which semester.
+// programmes they may apply. Since migration 036 a row is current until the student leaves the
+// programme (left_at); the semester stamp (last_seen_semester_id) is information only.
 //
 //   readRosterFile(buffer)                                 the file's rows, checked; nothing read from the database
 //   buildRosterPreview(db, semesterId, file, answers)      what an import would change, grouped by programme; saves nothing
 //   applyRoster(client, semesterId, file, answers, opts)   saves it (inside the caller's transaction)
 //   addRosterEntry(client, semesterId, input, opts)        one student by hand (or an approved access request)
-//   eligibleProgrammes(db, userId, semesterId)             the programmes a student may apply for in that semester
+//   eligibleProgrammes(db, userId, semesterId)             the programmes a student may apply for (current rows)
 //
 // Rules:
 //   - A row is a student AND a programme; it is matched by Neptun code + programme.
@@ -498,8 +499,9 @@ const addRosterEntry = async (client, semesterId, input, { source = 'manual' } =
 const currentSemesterId = async (db) => (await periodFor(db)).semester?.id ?? null;
 
 /**
- * The programmes a student may apply for in a semester: their roster rows stamped with that
- * semester, active programmes only (a hidden one takes no new applications).
+ * The programmes a student may apply for: their current roster rows (left_at IS NULL, migration 036),
+ * active programmes only (a hidden one takes no new applications). semesterId is the semester a new
+ * application would go to: none, nothing to apply for (the page explains there is no semester).
  * @returns {Promise<Array<{ id, code, name_hu, name_en, name_de }>>}
  */
 const eligibleProgrammes = async (db, userId, semesterId) => {
@@ -509,18 +511,18 @@ const eligibleProgrammes = async (db, userId, semesterId) => {
          FROM users u
          JOIN student_roster r ON r.neptun_code = u.neptun_code
          JOIN programmes p ON p.id = r.programme_id AND p.status = 'active'
-         WHERE u.id = $1 AND u.role = 'student' AND r.last_seen_semester_id = $2
+         WHERE u.id = $1 AND u.role = 'student' AND r.left_at IS NULL
          ORDER BY p.code`,
-        [userId, semesterId]
+        [userId]
     )).rows;
 };
 
 /**
- * Where a student stands for new applications in a semester (the semester a new application would
- * go to):
- *   eligible          stamped for at least one active programme: `programmes` are the ones to choose from
- *   not_on_roster     no roster row stamped with that semester (not in this semester's import)
- *   programme_hidden  stamped, but every such programme is hidden (takes no new applications)
+ * Where a student stands for new applications (semesterId: the semester a new application would go
+ * to; none, nothing to apply for: the callers show the period's own "no semester" state instead):
+ *   eligible          a current row of at least one active programme: `programmes` are the ones to choose from
+ *   not_on_roster     no current roster row (never on the list, or left every programme)
+ *   programme_hidden  current rows, but every such programme is hidden (takes no new applications)
  * @returns {Promise<{ state: 'eligible' | 'not_on_roster' | 'programme_hidden', programmes: Array }>}
  */
 const studentStanding = async (db, userId, semesterId) => {
@@ -530,9 +532,9 @@ const studentStanding = async (db, userId, semesterId) => {
          FROM users u
          JOIN student_roster r ON r.neptun_code = u.neptun_code
          JOIN programmes p ON p.id = r.programme_id
-         WHERE u.id = $1 AND u.role = 'student' AND r.last_seen_semester_id = $2
+         WHERE u.id = $1 AND u.role = 'student' AND r.left_at IS NULL
          ORDER BY p.code`,
-        [userId, semesterId]
+        [userId]
     )).rows;
     const programmes = rows.filter((p) => p.status === 'active').map(({ status: _, ...p }) => p);
     if (rows.length === 0) return { state: 'not_on_roster', programmes };
@@ -541,7 +543,7 @@ const studentStanding = async (db, userId, semesterId) => {
 
 // The refusals when a student can't start an application (403, with a reason the page explains)
 const STANDING_REFUSALS = {
-    not_on_roster: [403, 'NOT_ON_ROSTER', 'You are not on this semester\'s student list, so you cannot start a new application'],
+    not_on_roster: [403, 'NOT_ON_ROSTER', 'You are not on the student list, so you cannot start a new application'],
     programme_hidden: [403, 'PROGRAMME_HIDDEN', 'Your programme takes no new applications at the moment'],
 };
 
@@ -561,16 +563,16 @@ const chooseProgramme = async (db, userId, semesterId, requested, { required = t
     }
     const id = Number(requested);
     const programme = Number.isInteger(id) ? standing.programmes.find((p) => p.id === id) : undefined;
-    if (!programme) return { error: [403, 'NOT_ELIGIBLE_FOR_PROGRAMME', 'You cannot apply for this programme this semester', 'programme_id'] };
+    if (!programme) return { error: [403, 'NOT_ELIGIBLE_FOR_PROGRAMME', 'You cannot apply for this programme', 'programme_id'] };
     return { programme, programmes: standing.programmes };
 };
 
 /**
- * Every roster programme of a student (also ones not stamped for this semester), for their profile
- * and the admin: { id, code, names, status, last_seen_semester_id, last_seen_semester_name }.
+ * Every roster programme of a student (also ones they left), for their profile and the admin:
+ * { id, code, names, status, roster_id, left_at, last_seen_semester_id, last_seen_semester_name }.
  */
 const rosterProgrammesOf = async (db, userId) => (await db.query(
-    `SELECT p.id, p.code, p.name_hu, p.name_en, p.name_de, p.status, r.id AS roster_id,
+    `SELECT p.id, p.code, p.name_hu, p.name_en, p.name_de, p.status, r.id AS roster_id, r.left_at,
             r.last_seen_semester_id, s.name AS last_seen_semester_name
      FROM users u
      JOIN student_roster r ON r.neptun_code = u.neptun_code

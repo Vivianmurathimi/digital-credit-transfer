@@ -249,13 +249,15 @@ test('by hand: the same checks, stamped with the semester; again it is only seen
     assert.equal((await add(S1, { neptun_code: neptun(42), name: 'Registered', email: mail('registered'), programme_id: P.A })).outcome, 'added', 'the same email is fine');
 });
 
-test('who may apply: rows stamped with that semester, active programmes only; a programme with roster rows cannot be deleted', async () => {
+test('who may apply: current rows (whatever semester stamped them), active programmes only; a programme with roster rows cannot be deleted', async () => {
     const student = await account({ neptunCode: neptun(12), email: mail('b1') }); // B stamped S2 (previous tests)
     await add(S1, { neptun_code: neptun(12), name: 'Beta One', email: mail('b1'), programme_id: P.A });
     await add(S2, { neptun_code: neptun(12), name: 'Beta One', email: mail('b1'), programme_id: P.H }); // hidden
-    assert.deepEqual((await eligibleProgrammes(pool, student.id, S2)).map((p) => p.id), [P.B], 'not A (stamped S1), not the hidden one');
-    assert.deepEqual((await eligibleProgrammes(pool, student.id, S1)).map((p) => p.id), [P.A]);
-    assert.deepEqual(await eligibleProgrammes(pool, student.id, null), []);
+    // Migration 036: the stamp is information only; A (stamped S1) and B (stamped S2) are both current
+    const both = [P.A, P.B].sort((a, b) => a - b);
+    assert.deepEqual((await eligibleProgrammes(pool, student.id, S2)).map((p) => p.id).sort((a, b) => a - b), both, 'A and B, not the hidden one');
+    assert.deepEqual((await eligibleProgrammes(pool, student.id, S1)).map((p) => p.id).sort((a, b) => a - b), both, 'the same in the other semester');
+    assert.deepEqual(await eligibleProgrammes(pool, student.id, null), [], 'no semester: nothing to apply for');
     const all = await rosterProgrammesOf(pool, student.id);
     assert.deepEqual(all.map((p) => [p.id, p.last_seen_semester_id]).sort((a, b) => a[0] - b[0]), [[P.A, S1], [P.B, S2], [P.H, S2]].sort((a, b) => a[0] - b[0]));
     assert.ok((await programmeBlockers(pool, P.A, S1)).includes('HAS_PEOPLE'), 'students on its roster');

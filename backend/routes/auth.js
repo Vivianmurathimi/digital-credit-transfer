@@ -81,10 +81,11 @@ router.post('/register', async (req, res) => {
             return sendError(res, 400, 'INVALID_NEPTUN', 'Neptun code must be 6 letters or digits', { field: 'neptun_code' });
         }
 
-        // The roster: the Neptun code and the email on the same row(s). Name and programmes come from it.
+        // The roster: the Neptun code and the email on the same current row(s) (migration 036: a row the
+        // student left doesn't count, and gets the same answer as an unknown one). Name and programmes come from it.
         const roster = (await pool.query(
             `SELECT r.name, p.code, p.name_hu, p.name_en, p.name_de FROM student_roster r JOIN programmes p ON p.id = r.programme_id
-             WHERE r.neptun_code = $1 AND r.email = $2 ORDER BY r.updated_at DESC, p.code`,
+             WHERE r.neptun_code = $1 AND r.email = $2 AND r.left_at IS NULL ORDER BY r.updated_at DESC, p.code`,
             [neptunCode, lowerEmail]
         )).rows;
         if (roster.length === 0) {

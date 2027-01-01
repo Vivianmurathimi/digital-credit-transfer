@@ -81,8 +81,10 @@ router.delete('/admin/domains/:id', ...adminOnly, requireIdParam('id'), async (r
 
 // GET /api/admin/students?q=: by name, email or Neptun code (at least 2 characters), at most 50.
 // Students with an account AND students only on the roster (not registered yet), one entry per
-// Neptun code, each with their roster programmes (user management Group 1): which semester's list
-// each row was last on, and whether that is the current semester. currentSemester: that semester.
+// Neptun code, each with their roster programmes (user management Group 1): whether each row is
+// current (left_at IS NULL, migration 036; the student may apply for it), when and by whom it was
+// marked as left, and which semester's list it was last on (information only). currentSemester: the
+// semester the application period rule talks about.
 router.get('/admin/students', ...adminOnly, async (req, res) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
     if (q.length < MIN_SEARCH_LENGTH || q.length > MAX_SEARCH_LENGTH) {
@@ -117,12 +119,14 @@ router.get('/admin/students', ...adminOnly, async (req, res) => {
         );
         const { rows: programmes } = await pool.query(
             `SELECT r.id AS roster_id, r.neptun_code, r.last_seen_semester_id, s.name AS last_seen_semester_name, r.source,
+                    r.left_at, lb.name AS left_by_name,
                     p.id, p.code, p.name_hu, p.name_en, p.name_de, p.status,
                     (SELECT count(*)::int FROM applications a JOIN users u ON u.id = a.student_id
                      WHERE u.neptun_code = r.neptun_code AND u.role = 'student' AND a.programme_id = r.programme_id AND a.status = ANY($2)) AS open_count
              FROM student_roster r
              JOIN programmes p ON p.id = r.programme_id
              LEFT JOIN semesters s ON s.id = r.last_seen_semester_id
+             LEFT JOIN users lb ON lb.id = r.left_by
              WHERE r.neptun_code = ANY($1)
              ORDER BY p.code`,
             [people.map((p) => p.neptun_code), OPEN_STATUSES]
@@ -134,7 +138,7 @@ router.get('/admin/students', ...adminOnly, async (req, res) => {
                 ...person,
                 registered: person.user_id !== null,
                 programmes: programmes.filter((p) => p.neptun_code === person.neptun_code).map(({ neptun_code: _, ...p }) => ({
-                    ...p, current: !!semesterId && p.last_seen_semester_id === semesterId,
+                    ...p, current: p.left_at === null,
                 })),
             })),
         });
