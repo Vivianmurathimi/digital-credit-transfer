@@ -35,7 +35,7 @@ const sendRefusal = (res, result) => {
     const [status, code, message, field] = result.error;
     const body = { error: message, code };
     if (field) body.field = field;
-    for (const key of ['undecided', 'owner', 'neptun_code']) if (result[key] !== undefined) body[key] = result[key];
+    for (const key of ['undecided', 'owner', 'neptun_code', 'ids']) if (result[key] !== undefined) body[key] = result[key];
     // ALIAS_TAKEN names the file's programme code as `code`; the response's `code` is the error code
     if (result.owner) body.programmeCode = result.code;
     return res.status(status).json(body);
@@ -79,6 +79,18 @@ const readMode = (req, res) => {
     sendError(res, 400, 'INVALID_MODE', 'Choose how to import: add or full', { field: 'mode' });
     return null;
 };
+// The rows the admin ticked as left in the preview (optional): a JSON array of roster row ids
+const readLeavers = (req, res) => {
+    const text = req.body.leavers;
+    if (text === undefined || text === '') return [];
+    let value;
+    try { value = JSON.parse(text); } catch { value = null; }
+    if (!Array.isArray(value) || !value.every((id) => Number.isInteger(id) && id > 0 && id <= 2147483647)) {
+        sendError(res, 400, 'INVALID_LEAVERS', 'leavers must be a JSON array of row ids', { field: 'leavers' });
+        return null;
+    }
+    return [...new Set(value)];
+};
 // The semester the rows are stamped with (information only since migration 036): the current one, or none
 const currentSemester = async (db) => {
     const id = await currentSemesterId(db);
@@ -104,20 +116,23 @@ router.post('/admin/roster/preview', ...adminOnly, receiveImportFile, async (req
     }
 });
 
-// POST /api/admin/roster/import (multipart: file, mode, hash, answers?)
-// The same file again: its hash must match the preview the admin confirmed.
+// POST /api/admin/roster/import (multipart: file, mode, hash, answers?, leavers?)
+// The same file again: its hash must match the preview the admin confirmed. leavers: the rows of the
+// preview's possibleLeavers the admin ticked; if one is no longer on the list, nothing is saved (409).
 router.post('/admin/roster/import', ...adminOnly, receiveImportFile, async (req, res) => {
     const mode = readMode(req, res);
     if (!mode) return undefined;
     const answers = readAnswers(req, res);
     if (!answers) return undefined;
+    const leavers = readLeavers(req, res);
+    if (!leavers) return undefined;
     try {
         const file = await readRosterFile(req.file.buffer);
         if (file.fileError) return sendFileError(res, file);
         if (req.body.hash !== file.hash) return sendError(res, 409, 'PREVIEW_MISMATCH', 'This is not the file that was previewed: preview it again', { field: 'file' });
         const result = await inRefusableTransaction(async (client) => {
             const semester = await currentSemester(client);
-            return applyRoster(client, { mode, semesterId: semester ? semester.id : null }, file, answers, { actorId: req.actor.id });
+            return applyRoster(client, { mode, semesterId: semester ? semester.id : null, leavers }, file, answers, { actorId: req.actor.id });
         });
         if (result.error) return sendRefusal(res, result);
         res.json({ success: true, summary: result.summary });

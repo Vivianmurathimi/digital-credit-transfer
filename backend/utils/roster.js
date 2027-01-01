@@ -35,7 +35,8 @@ const { periodFor } = require('./applicationPeriod');
 //                        is not in the file for that programme (a refused row counts as there)
 //       other_programme  both modes: a student in the file with a current row in a programme that is
 //                        not among their rows in the file
-//     Programmes not in the file, and skipped ones, are not compared (notCompared).
+//     Programmes not in the file, and skipped ones, are not compared (notCompared). The admin ticks who
+//     really left; the import marks only those rows (left_at, left_by), never anyone else.
 //   - Never deletes a roster row and never deactivates an account.
 //   - A row is refused (shown as an error, the others still go in) when its email's domain is not
 //     on the admin's list, the email belongs to another account (a student with another Neptun
@@ -503,17 +504,26 @@ const buildRosterPreview = async (db, { mode, semesterId = null }, file, answers
 
 /**
  * Saves the import (call inside a transaction; the caller rolls back on an error). Everything is
- * worked out again first, so what is saved is what the current database and the file say.
- * @param {{ actorId?: number }} options  who imports (recorded on the programme codes it saves)
+ * worked out again first, under the roster lock, so what is saved is what the current database and
+ * the file say.
+ * @param {{ mode, semesterId, leavers?: number[] }} options  leavers: the roster row ids the admin ticked
+ *   in the preview's possibleLeavers. Each must still be on the list worked out now, or nothing is
+ *   saved (409 PREVIEW_CHANGED); only these rows are marked as left.
+ * @param {{ actorId?: number }} opts  who imports (recorded on the programme codes it saves, and as left_by)
  * @returns {Promise<{ error?: Array, summary?: object, notices?: Array }>}
  */
-const applyRoster = async (client, { mode, semesterId = null }, file, answers = {}, { actorId = null } = {}) => {
+const applyRoster = async (client, { mode, semesterId = null, leavers = [] }, file, answers = {}, { actorId = null } = {}) => {
     await lockRoster(client);
     const preview = await buildRosterPreview(client, { mode, semesterId }, file, answers);
     if (preview.error) return preview;
     if (!preview.ready) {
         const undecided = preview.programmes.filter((g) => !g.decision).map((g) => g.code);
         return refusal(409, 'PROGRAMME_DECISION_NEEDED', `Answer for ${undecided.join(', ')} first: an existing programme or skip`, 'answers', { undecided });
+    }
+    const onList = new Set(preview.possibleLeavers.map((x) => x.id));
+    const notOnList = leavers.filter((id) => !onList.has(id));
+    if (notOnList.length > 0) {
+        return refusal(409, 'PREVIEW_CHANGED', 'The list of students who may have left has changed: preview the file again', 'leavers', { ids: notOnList });
     }
     let aliasesSaved = 0;
     for (const a of preview.aliasesToSave) {
@@ -523,8 +533,13 @@ const applyRoster = async (client, { mode, semesterId = null }, file, answers = 
     }
     const outcome = await applyPlan(client, preview.plan, semesterId, 'import');
     if (outcome.error) return outcome;
+    // Only the ticked rows (all still current: they are on the list just worked out, under the lock)
+    const left = leavers.length === 0 ? 0 : (await client.query(
+        'UPDATE student_roster SET left_at = now(), left_by = $2, updated_at = now() WHERE id = ANY($1) AND left_at IS NULL',
+        [leavers, actorId]
+    )).rowCount;
     return {
-        summary: { ...outcome.summary, refused: preview.totals.refused, skipped: preview.totals.skipped, aliasesSaved },
+        summary: { ...outcome.summary, refused: preview.totals.refused, skipped: preview.totals.skipped, aliasesSaved, left },
         notices: outcome.notices,
     };
 };
