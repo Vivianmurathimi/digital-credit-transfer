@@ -342,7 +342,9 @@ router.get('/admin/summary', ...adminOnly, async (req, res) => {
                     (SELECT count(*)::int FROM programmes_needing WHERE no_courses) AS programmes_without_courses,
                     (SELECT count(*)::int FROM allowed_domains) AS domains,
                     (SELECT count(*)::int FROM semesters WHERE status = 'setup') AS setup_semesters,
-                    (SELECT count(*)::int FROM access_requests WHERE status = 'open') AS access_requests`,
+                    (SELECT count(*)::int FROM access_requests WHERE status = 'open') AS access_requests,
+                    -- students with at least one current roster row, in any programme (migration 036)
+                    (SELECT count(DISTINCT neptun_code)::int FROM student_roster WHERE left_at IS NULL) AS current_students`,
             [catalogueSemester]
         );
         const r = rows[0];
@@ -367,6 +369,8 @@ router.get('/admin/summary', ...adminOnly, async (req, res) => {
                 setupSemesters: r.setup_semesters,
                 // Requests for access waiting for the admin (user management Group 1): the Students badge
                 accessRequests: r.access_requests,
+                // Students on the list now: at least one current roster row (migration 036)
+                currentStudents: r.current_students,
             },
         });
     } catch (err) {
