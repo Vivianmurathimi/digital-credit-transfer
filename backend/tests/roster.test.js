@@ -15,6 +15,7 @@ const pool = require('../db');
 const inTransaction = require('../utils/transaction');
 const {
     readRosterFile, buildRosterPreview, applyRoster, addRosterEntry, eligibleProgrammes, rosterProgrammesOf,
+    studentStanding, chooseProgramme,
 } = require('../utils/roster');
 const { programmeBlockers } = require('../utils/neptun/catalogue');
 
@@ -25,9 +26,9 @@ const neptun = (n, letter = 'R') => `${letter}${run.slice(-3)}${String(n).padSta
 const DOMAIN = `roster-${lower}.invalid`;
 const OTHER_DOMAIN = `elsewhere-${lower}.invalid`;
 const mail = (who, domain = DOMAIN) => `${who}@${domain}`;
-const CODE = { A: `ZQR${run}A`.slice(0, 20), B: `ZQR${run}B`.slice(0, 20), H: `ZQR${run}H`.slice(0, 20) };
+const CODE = { A: `ZQR${run}A`.slice(0, 20), B: `ZQR${run}B`.slice(0, 20), H: `ZQR${run}H`.slice(0, 20), L: `ZQR${run}L`.slice(0, 20), M: `ZQR${run}M`.slice(0, 20) };
 const UNKNOWN = { sameName: `ZQU${run}`.slice(0, 20), nothing: `ZQV${run}`.slice(0, 20) };
-const NAME = { A: `Zqr Alpha ${run}`, B: `Zqr Beta ${run}`, H: `Zqr Hidden ${run}` };
+const NAME = { A: `Zqr Alpha ${run}`, B: `Zqr Beta ${run}`, H: `Zqr Hidden ${run}`, L: `Zqr Lima ${run}`, M: `Zqr Mike ${run}` };
 
 const P = {}; // programme ids
 let S1;
@@ -35,9 +36,9 @@ let S2;
 const users = [];
 
 const csv = (rows) => Buffer.from(['neptun_code;name;email;programme_code;programme_name', ...rows.map((r) => r.join(';'))].join('\n'), 'utf8');
-// As the route will do it: one transaction, and a refusal undoes everything
-const importFile = (semesterId, buffer, answers) => inTransaction(async (client) => {
-    const outcome = await applyRoster(client, semesterId, await readRosterFile(buffer), answers);
+// As the route will do it: one transaction, and a refusal undoes everything. mode: 'add' unless given
+const importFile = (semesterId, buffer, answers, mode = 'add', leavers = [], actorId = null) => inTransaction(async (client) => {
+    const outcome = await applyRoster(client, { mode, semesterId, leavers }, await readRosterFile(buffer), answers, { actorId });
     if (outcome.error) throw Object.assign(new Error('refused'), { refusal: outcome });
     return outcome;
 }).catch((err) => { if (err.refusal) return err.refusal; throw err; });
@@ -46,7 +47,7 @@ const add = (semesterId, input) => inTransaction(async (client) => {
     if (outcome.error) throw Object.assign(new Error('refused'), { refusal: outcome });
     return outcome;
 }).catch((err) => { if (err.refusal) return err.refusal; throw err; });
-const preview = async (semesterId, buffer, answers) => buildRosterPreview(pool, semesterId, await readRosterFile(buffer), answers);
+const preview = async (semesterId, buffer, answers, mode = 'add') => buildRosterPreview(pool, { mode, semesterId }, await readRosterFile(buffer), answers);
 const rowsOf = async (code) => (await pool.query(
     'SELECT id, neptun_code, name, email, programme_id, last_seen_semester_id, source, created_at FROM student_roster WHERE neptun_code = $1 ORDER BY programme_id', [code]
 )).rows;
@@ -62,7 +63,7 @@ const account = async ({ neptunCode = null, email, role = 'student' }) => {
 
 before(async () => {
     if (process.env.NODE_ENV === 'production') throw new Error('Not on a production database');
-    for (const key of ['A', 'B', 'H']) {
+    for (const key of ['A', 'B', 'H', 'L', 'M']) {
         P[key] = (await pool.query(
             'INSERT INTO programmes (code, name_hu, name_en, name_de, status) VALUES ($1, $2, $2, $2, $3) RETURNING id',
             [CODE[key], NAME[key], key === 'H' ? 'hidden' : 'active']
@@ -140,7 +141,7 @@ test('two programmes: an ambiguous and an unknown one stop it; answered, the pre
     ]);
     assert.deepEqual(ready.groups[1].fileCodes.map((c) => [c.code, c.decision, c.aliasToSave]), [[CODE.B, 'match', false], [UNKNOWN.sameName, 'mapped', true]]);
     assert.deepEqual(ready.skipped.map((g) => [g.code, g.rows]), [[UNKNOWN.nothing, 1]]);
-    assert.deepEqual(ready.totals, { added: 4, updated: 0, seenAgain: 0, refused: 0, skipped: 1, accountsUpdated: 0 });
+    assert.deepEqual(ready.totals, { added: 4, updated: 0, returned: 0, seenAgain: 0, refused: 0, skipped: 1, accountsUpdated: 0, possibleLeavers: 0 });
 
     const done = await importFile(S1, csv(rows), answers);
     assert.deepEqual([done.summary.added, done.summary.aliasesSaved, done.summary.skipped], [4, 1, 1]);
@@ -159,7 +160,7 @@ test('the same file again changes nothing but last seen; a student missing from 
     const answers = { [UNKNOWN.nothing]: 'skip' }; // not in this file: ignored
     const again = await preview(S2, csv(rows), answers);
     assert.equal(again.ready, true, 'the saved code matches by itself now');
-    assert.deepEqual(again.totals, { added: 0, updated: 0, seenAgain: 3, refused: 0, skipped: 0, accountsUpdated: 0 });
+    assert.deepEqual(again.totals, { added: 0, updated: 0, returned: 0, seenAgain: 3, refused: 0, skipped: 0, accountsUpdated: 0, possibleLeavers: 0 });
 
     const codes = [neptun(10), neptun(11), neptun(12), neptun(13)];
     const snapshot = async () => (await Promise.all(codes.map(rowsOf))).flat();
@@ -249,14 +250,197 @@ test('by hand: the same checks, stamped with the semester; again it is only seen
     assert.equal((await add(S1, { neptun_code: neptun(42), name: 'Registered', email: mail('registered'), programme_id: P.A })).outcome, 'added', 'the same email is fine');
 });
 
-test('who may apply: rows stamped with that semester, active programmes only; a programme with roster rows cannot be deleted', async () => {
+test('who may apply: current rows (whatever semester stamped them), active programmes only; a programme with roster rows cannot be deleted', async () => {
     const student = await account({ neptunCode: neptun(12), email: mail('b1') }); // B stamped S2 (previous tests)
     await add(S1, { neptun_code: neptun(12), name: 'Beta One', email: mail('b1'), programme_id: P.A });
     await add(S2, { neptun_code: neptun(12), name: 'Beta One', email: mail('b1'), programme_id: P.H }); // hidden
-    assert.deepEqual((await eligibleProgrammes(pool, student.id, S2)).map((p) => p.id), [P.B], 'not A (stamped S1), not the hidden one');
-    assert.deepEqual((await eligibleProgrammes(pool, student.id, S1)).map((p) => p.id), [P.A]);
-    assert.deepEqual(await eligibleProgrammes(pool, student.id, null), []);
+    // Migration 036: the stamp is information only; A (stamped S1) and B (stamped S2) are both current
+    const both = [P.A, P.B].sort((a, b) => a - b);
+    assert.deepEqual((await eligibleProgrammes(pool, student.id, S2)).map((p) => p.id).sort((a, b) => a - b), both, 'A and B, not the hidden one');
+    assert.deepEqual((await eligibleProgrammes(pool, student.id, S1)).map((p) => p.id).sort((a, b) => a - b), both, 'the same in the other semester');
+    assert.deepEqual(await eligibleProgrammes(pool, student.id, null), [], 'no semester: nothing to apply for');
     const all = await rosterProgrammesOf(pool, student.id);
     assert.deepEqual(all.map((p) => [p.id, p.last_seen_semester_id]).sort((a, b) => a[0] - b[0]), [[P.A, S1], [P.B, S2], [P.H, S2]].sort((a, b) => a[0] - b[0]));
     assert.ok((await programmeBlockers(pool, P.A, S1)).includes('HAS_PEOPLE'), 'students on its roster');
+});
+
+// ---------------------------------------------------------------------------------------------
+// Migration 036: the import's mode and the students who may have left (programmes L and M only)
+// ---------------------------------------------------------------------------------------------
+
+test('possible leavers: full lists the missing of the file\'s programmes, add lists none; a refused row is not missing; a programme not in the file is not compared', async () => {
+    const who = { l1: neptun(60), l2: neptun(61), l3: neptun(62), l4: neptun(63), m1: neptun(64), l5: neptun(65) };
+    for (const [key, code] of Object.entries(who)) {
+        const programme = key.startsWith('m') ? P.M : P.L;
+        assert.equal((await add(S1, { neptun_code: code, name: `Leaver ${key}`, email: mail(`leaver-${key}`), programme_id: programme })).outcome, 'added');
+    }
+    assert.equal((await add(S1, { neptun_code: who.l4, name: 'Leaver l4', email: mail('leaver-l4'), programme_id: P.M })).outcome, 'added', 'l4 is in L and M');
+    const rowId = async (code, programme) => (await pool.query('SELECT id FROM student_roster WHERE neptun_code = $1 AND programme_id = $2', [code, programme])).rows[0].id;
+
+    // The file has programme L only: l1 and l4 are there, l3's row is refused (bad email), l5's row has no
+    // programme code (refused; it can't be read, so l5 is protected everywhere), l2 is not in it
+    const file = csv([
+        [who.l1, 'Leaver l1', mail('leaver-l1'), CODE.L, NAME.L],
+        [who.l3, 'Leaver l3', 'not-an-email', CODE.L, NAME.L],
+        [who.l4, 'Leaver l4', mail('leaver-l4'), CODE.L, NAME.L],
+        [who.l5, 'Leaver l5', mail('leaver-l5'), '', ''],
+    ]);
+    const full = await preview(S1, file, {}, 'full');
+    assert.equal(full.ready, true);
+    const listed = (p) => p.possibleLeavers.map((x) => [x.neptun_code, x.programme.id, x.reason]);
+    assert.deepEqual(listed(full), [[who.l2, P.L, 'missing'], [who.l4, P.M, 'other_programme']],
+        'l2 missing from L; l4 also has a current row in M; not l1 (in the file), l3 (refused row), l5 (unreadable row) or m1 (M not in the file)');
+    assert.equal(new Set(full.possibleLeavers.map((x) => x.id)).size, full.possibleLeavers.length, 'each row once');
+    assert.deepEqual(full.possibleLeavers.map((x) => x.id), [await rowId(who.l2, P.L), await rowId(who.l4, P.M)]);
+    assert.ok(full.possibleLeavers.every((x) => x.openApplications === 0 && x.name && x.programme.code), 'id, name, programme and open applications');
+    assert.equal(full.totals.possibleLeavers, 2);
+    assert.ok(full.notCompared.programmes.some((p) => p.id === P.M && p.currentRows === 2), 'M is named as not compared, with its current rows');
+    assert.ok(!full.notCompared.programmes.some((p) => p.id === P.L), 'L is compared');
+    assert.deepEqual(full.notCompared.skipped, []);
+
+    const added = await preview(S1, file, {}, 'add');
+    assert.deepEqual(listed(added), [[who.l4, P.M, 'other_programme']], 'add: nobody is missing, the other programme is still listed');
+    assert.equal(added.notCompared, null);
+
+    // Nothing is marked by a preview, and the mode is required
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM student_roster WHERE programme_id = ANY($1) AND left_at IS NOT NULL', [[P.L, P.M]])).rows[0].n, 0);
+    assert.equal((await buildRosterPreview(pool, { mode: 'everything', semesterId: S1 }, await readRosterFile(file), {})).error[1], 'INVALID_MODE');
+});
+
+test('the import stamps rows with the current semester if there is one; without one, the last stamp stays', async () => {
+    const code = neptun(66);
+    const file = csv([[code, 'Stamp Test', mail('stamp-test'), CODE.L, NAME.L]]);
+    await importFile(S2, file);
+    assert.deepEqual((await rowsOf(code)).map((r) => r.last_seen_semester_id), [S2]);
+    await importFile(null, file);
+    assert.deepEqual((await rowsOf(code)).map((r) => r.last_seen_semester_id), [S2], 'no semester: not overwritten with nothing');
+    await importFile(null, csv([[neptun(67), 'Stamp None', mail('stamp-none'), CODE.L, NAME.L]]));
+    assert.deepEqual((await rowsOf(neptun(67))).map((r) => r.last_seen_semester_id), [null], 'a new row without a semester: no stamp');
+});
+
+test('leavers: full marks only the ticked rows (with who and when); an id not on the list, or a list that changed, saves nothing (409)', async () => {
+    const admin = await account({ email: mail('roster-admin'), role: 'superadmin' });
+    const who = { n1: neptun(70), n2: neptun(71), n3: neptun(72), n4: neptun(73) };
+    // Programme M: m1 and l4 from the test above, and these four
+    for (const [key, code] of Object.entries(who)) {
+        await add(S1, { neptun_code: code, name: `Marked ${key}`, email: mail(`marked-${key}`), programme_id: P.M });
+    }
+    const rowOf = async (code) => (await pool.query('SELECT id, left_at, left_by FROM student_roster WHERE neptun_code = $1 AND programme_id = $2', [code, P.M])).rows[0];
+    const leftInM = async () => (await pool.query('SELECT neptun_code FROM student_roster WHERE programme_id = $1 AND left_at IS NOT NULL ORDER BY neptun_code', [P.M])).rows.map((r) => r.neptun_code);
+    // The file: M with n1 only, and a new student n5
+    const file = csv([[who.n1, 'Marked n1', mail('marked-n1'), CODE.M, NAME.M], [neptun(74), 'Marked n5', mail('marked-n5'), CODE.M, NAME.M]]);
+    const shown = await preview(S1, file, {}, 'full');
+    const missingCodes = shown.possibleLeavers.filter((x) => x.programme.id === P.M && x.reason === 'missing').map((x) => x.neptun_code).sort();
+    assert.deepEqual(missingCodes, [neptun(63), neptun(64), who.n2, who.n3, who.n4].sort(), 'l4, m1, n2, n3 and n4 are missing from M');
+    const n2 = await rowOf(who.n2);
+    const n3 = await rowOf(who.n3);
+    const n1 = await rowOf(who.n1);
+
+    // An id that is not on the list (n1 is in the file): nothing is saved, not even the new student
+    const notListed = await importFile(S1, file, {}, 'full', [n2.id, n1.id], admin.id);
+    assert.deepEqual(notListed.error.slice(0, 2), [409, 'PREVIEW_CHANGED']);
+    assert.deepEqual(notListed.ids, [n1.id]);
+    assert.deepEqual(await leftInM(), [], 'nobody marked');
+    assert.deepEqual(await rowsOf(neptun(74)), [], 'the new student was not saved either');
+    // add mode lists nobody as missing, so ticking a missing row is refused too
+    assert.equal((await importFile(S1, file, {}, 'add', [n2.id], admin.id)).error[1], 'PREVIEW_CHANGED');
+
+    // The list changed after the preview (n3 was marked in the meantime): 409, nothing saved
+    await pool.query('UPDATE student_roster SET left_at = now() WHERE id = $1', [n3.id]);
+    const changed = await importFile(S1, file, {}, 'full', [n2.id, n3.id], admin.id);
+    assert.deepEqual([changed.error[1], changed.ids], ['PREVIEW_CHANGED', [n3.id]]);
+    assert.deepEqual(await leftInM(), [who.n3], 'only the one marked in the meantime');
+    await pool.query('UPDATE student_roster SET left_at = NULL WHERE id = $1', [n3.id]);
+
+    // Ticked: only n2. The others who were missing (l4, m1, n3, n4) stay current
+    const done = await importFile(S1, file, {}, 'full', [n2.id], admin.id);
+    assert.equal(done.error, undefined);
+    assert.equal(done.summary.left, 1);
+    assert.equal(done.summary.added, 1, 'the new student n5');
+    assert.deepEqual(await leftInM(), [who.n2]);
+    const marked = await rowOf(who.n2);
+    assert.ok(marked.left_at instanceof Date);
+    assert.equal(marked.left_by, admin.id);
+
+    // An import without leavers marks nobody, in either mode
+    const again = await importFile(S1, file, {}, 'full', [], admin.id);
+    assert.equal(again.summary.left, 0);
+    assert.deepEqual(await leftInM(), [who.n2]);
+});
+
+test('returned: a student who left is current again after an import, a manual add or an approved request', async () => {
+    const admin = await account({ email: mail('roster-admin-2'), role: 'superadmin' });
+    const who = { r1: neptun(80), r2: neptun(81), r3: neptun(82) };
+    for (const [key, code] of Object.entries(who)) {
+        await add(S1, { neptun_code: code, name: `Returning ${key}`, email: mail(`returning-${key}`), programme_id: P.L });
+    }
+    const markLeft = (code) => pool.query('UPDATE student_roster SET left_at = now(), left_by = $2 WHERE neptun_code = $1 AND programme_id = $3', [code, admin.id, P.L]);
+    const state = async (code) => (await pool.query('SELECT left_at, left_by FROM student_roster WHERE neptun_code = $1 AND programme_id = $2', [code, P.L])).rows[0];
+    for (const code of Object.values(who)) await markLeft(code);
+
+    // The import: r1 back (with a new name), counted as returned, not as updated
+    const file = csv([[who.r1, 'Returning r1 Again', mail('returning-r1'), CODE.L, NAME.L]]);
+    const shown = await preview(S2, file, {});
+    const group = shown.groups.find((g) => g.programme.id === P.L);
+    assert.deepEqual(group.returnedRows.map((r) => [r.neptun_code, r.before?.name]), [[who.r1, 'Returning r1']]);
+    assert.deepEqual([shown.totals.returned, shown.totals.updated, shown.totals.seenAgain], [1, 0, 0]);
+    const done = await importFile(S2, file, {});
+    assert.deepEqual([done.summary.returned, done.summary.updated, done.summary.seenAgain], [1, 0, 0]);
+    assert.deepEqual(await state(who.r1), { left_at: null, left_by: null });
+    assert.deepEqual((await rowsOf(who.r1)).map((r) => [r.name, r.last_seen_semester_id]), [['Returning r1 Again', S2]]);
+
+    // By hand, and by an approved request (the same function, source 'request')
+    assert.equal((await add(S2, { neptun_code: who.r2, name: 'Returning r2', email: mail('returning-r2'), programme_id: P.L })).outcome, 'returned');
+    assert.deepEqual(await state(who.r2), { left_at: null, left_by: null });
+    const viaRequest = await inTransaction((client) => addRosterEntry(client, S2, { neptun_code: who.r3, name: 'Returning r3', email: mail('returning-r3'), programme_id: P.L }, { source: 'request' }));
+    assert.equal(viaRequest.outcome, 'returned');
+    assert.deepEqual(await state(who.r3), { left_at: null, left_by: null });
+    assert.equal((await add(S2, { neptun_code: who.r3, name: 'Returning r3', email: mail('returning-r3'), programme_id: P.L })).outcome, 'seen_again', 'once current, only seen again');
+
+    // Back means eligible again
+    const student = await account({ neptunCode: who.r1, email: mail('returning-r1') });
+    assert.deepEqual((await eligibleProgrammes(pool, student.id, S2)).map((p) => p.id), [P.L]);
+});
+
+test('add: an import in mode add marks nobody as left, whoever is missing from the file', async () => {
+    const who = { a1: neptun(90), a2: neptun(91) };
+    for (const [key, code] of Object.entries(who)) {
+        await add(S1, { neptun_code: code, name: `Adding ${key}`, email: mail(`adding-${key}`), programme_id: P.L });
+    }
+    const done = await importFile(S2, csv([[who.a1, 'Adding a1', mail('adding-a1'), CODE.L, NAME.L]]), {}, 'add');
+    assert.equal(done.error, undefined);
+    assert.equal(done.summary.left, 0);
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM student_roster WHERE programme_id = $1 AND left_at IS NOT NULL AND neptun_code = ANY($2)',
+        [P.L, Object.values(who)])).rows[0].n, 0, 'a2 is missing from the file but stays current');
+});
+
+test('a student who left: not on the list to apply or save a draft, the rows still shown; with two programmes, leaving one keeps the other', async () => {
+    const code = neptun(95);
+    await add(S1, { neptun_code: code, name: 'Two Programmes', email: mail('two-programmes'), programme_id: P.L });
+    await add(S1, { neptun_code: code, name: 'Two Programmes', email: mail('two-programmes'), programme_id: P.M });
+    const student = await account({ neptunCode: code, email: mail('two-programmes') });
+    const sorted = (list) => list.map((p) => p.id).sort((a, b) => a - b);
+
+    // Both current, in a later semester too (the stamp is S1): choose one
+    assert.deepEqual(sorted((await studentStanding(pool, student.id, S2)).programmes), sorted([{ id: P.L }, { id: P.M }]));
+    assert.equal((await chooseProgramme(pool, student.id, S2, undefined)).error[1], 'PROGRAMME_REQUIRED');
+    assert.equal((await chooseProgramme(pool, student.id, S2, P.M)).programme.id, P.M);
+
+    // Left L: only M is offered, L is refused; chosen or not, M is the one
+    const leave = (programme) => pool.query('UPDATE student_roster SET left_at = now() WHERE neptun_code = $1 AND programme_id = $2', [code, programme]);
+    await leave(P.L);
+    assert.deepEqual((await eligibleProgrammes(pool, student.id, S2)).map((p) => p.id), [P.M]);
+    assert.equal((await chooseProgramme(pool, student.id, S2, P.L)).error[1], 'NOT_ELIGIBLE_FOR_PROGRAMME');
+    assert.equal((await chooseProgramme(pool, student.id, S2, undefined)).programme.id, P.M);
+
+    // Left both: not on the list, for a submit and for a draft
+    await leave(P.M);
+    const standing = await studentStanding(pool, student.id, S2);
+    assert.deepEqual([standing.state, standing.programmes], ['not_on_roster', []]);
+    assert.equal((await chooseProgramme(pool, student.id, S2, P.M)).error[1], 'NOT_ON_ROSTER');
+    assert.equal((await chooseProgramme(pool, student.id, S2, undefined, { required: false })).error[1], 'NOT_ON_ROSTER', 'a draft is refused too');
+    // Their rows are still there, marked as left (the profile and the admin see them)
+    const rows = await rosterProgrammesOf(pool, student.id);
+    assert.deepEqual(sorted(rows), sorted([{ id: P.L }, { id: P.M }]));
+    assert.ok(rows.every((r) => r.left_at instanceof Date));
 });

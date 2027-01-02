@@ -117,11 +117,11 @@ const committeeSoonSql = (sb, nowParam) =>
 const noActiveCoursesSql = (p, sem) =>
     `NOT EXISTS (SELECT 1 FROM courses c WHERE c.programme_id = ${p} AND c.semester_id = ${sem} AND c.status = 'active')`;
 
-// SQL: programme `p` is in use for semester `sem` (fixes, Overview notice): a student on its roster
-// stamped with that semester (they may apply for it, user management Group 1), an unsent draft for
-// it (drafts name their programme since migration 032), or an application in that semester.
+// SQL: programme `p` is in use for semester `sem` (fixes, Overview notice): a student with a current
+// row on its roster (they may apply for it; migration 036), an unsent draft for it (drafts name their
+// programme since migration 032), or an application in that semester.
 const programmeInUseSql = (p, sem) => `(
-    EXISTS (SELECT 1 FROM student_roster sr WHERE sr.programme_id = ${p} AND sr.last_seen_semester_id = ${sem})
+    EXISTS (SELECT 1 FROM student_roster sr WHERE sr.programme_id = ${p} AND sr.left_at IS NULL)
     OR EXISTS (SELECT 1 FROM application_drafts sd WHERE sd.data->>'programme_id' = (${p})::text)
     OR EXISTS (SELECT 1 FROM applications sa WHERE sa.programme_id = ${p} AND sa.semester_id = ${sem}))`;
 

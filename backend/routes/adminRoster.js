@@ -6,17 +6,18 @@ const requireRole = require('../middleware/requireRole');
 const { requireIdParam, jsonField } = require('../utils/validate');
 const sendError = require('../utils/sendError');
 const inTransaction = require('../utils/transaction');
-const { importSemester } = require('../utils/semesters');
 const { receiveImportFile, MAX_MB } = require('../utils/neptun/readFile');
-const { readRosterFile, buildRosterPreview, applyRoster, addRosterEntry, lockRoster, currentSemesterId } = require('../utils/roster');
+const { readRosterFile, buildRosterPreview, applyRoster, addRosterEntry, lockRoster, currentSemesterId, IMPORT_MODES } = require('../utils/roster');
 const { sendEmailChangedNotice, sendAccessDecision } = require('../utils/rosterEmails');
 
 // The student roster on the admin side (user management Group 1), superadmin only:
-//   POST /api/admin/roster/preview                   the import file: what it would change (saves nothing)
+//   POST /api/admin/roster/preview                   the import file (mode add | full): what it would change and who
+//                                                    may have left (saves nothing)
 //   POST /api/admin/roster/import                    the same file, saved (one transaction)
-//   POST /api/admin/roster/students                  one student by hand, stamped with the current semester
+//   POST /api/admin/roster/students                  one student by hand (stamped with the current semester, if any)
 //   DELETE /api/admin/roster/:id                     remove one programme row of a student
-//   POST /api/admin/roster/:id/unstamp               take a row off the current semester's list
+//   POST /api/admin/roster/:id/leave                 the student left that programme (left_at, left_by)
+//   POST /api/admin/roster/:id/return                the student is back: current again
 //   GET  /api/admin/access-requests?status=          the queue (open by default)
 //   POST /api/admin/access-requests/:id/approve      adds the roster row; emails the person
 //   POST /api/admin/access-requests/:id/reject       with a reason; emails the person
@@ -35,7 +36,7 @@ const sendRefusal = (res, result) => {
     const [status, code, message, field] = result.error;
     const body = { error: message, code };
     if (field) body.field = field;
-    for (const key of ['undecided', 'owner', 'neptun_code']) if (result[key] !== undefined) body[key] = result[key];
+    for (const key of ['undecided', 'owner', 'neptun_code', 'ids']) if (result[key] !== undefined) body[key] = result[key];
     // ALIAS_TAKEN names the file's programme code as `code`; the response's `code` is the error code
     if (result.owner) body.programmeCode = result.code;
     return res.status(status).json(body);
@@ -71,37 +72,68 @@ const sendFileError = (res, file) => {
 // The import
 // ---------------------------------------------------------------------------------------------
 
-// POST /api/admin/roster/preview (multipart: file, semester_id, answers?)
+// The import's mode (required): 'add' only adds and updates; 'full' also lists the students of the
+// file's programmes who are not in it (utils/roster.js, possibleLeavers)
+const readMode = (req, res) => {
+    const { mode } = req.body;
+    if (IMPORT_MODES.includes(mode)) return mode;
+    sendError(res, 400, 'INVALID_MODE', 'Choose how to import: add or full', { field: 'mode' });
+    return null;
+};
+// The rows the admin ticked as left in the preview (optional): a JSON array of roster row ids
+const readLeavers = (req, res) => {
+    const text = req.body.leavers;
+    if (text === undefined || text === '') return [];
+    let value;
+    try { value = JSON.parse(text); } catch { value = null; }
+    if (!Array.isArray(value) || !value.every((id) => Number.isInteger(id) && id > 0 && id <= 2147483647)) {
+        sendError(res, 400, 'INVALID_LEAVERS', 'leavers must be a JSON array of row ids', { field: 'leavers' });
+        return null;
+    }
+    return [...new Set(value)];
+};
+// The semester the rows are stamped with (information only since migration 036): the current one, or none
+const currentSemester = async (db) => {
+    const id = await currentSemesterId(db);
+    return id ? (await db.query('SELECT id, name, status FROM semesters WHERE id = $1', [id])).rows[0] || null : null;
+};
+
+// POST /api/admin/roster/preview (multipart: file, mode, answers?)
 router.post('/admin/roster/preview', ...adminOnly, receiveImportFile, async (req, res) => {
+    const mode = readMode(req, res);
+    if (!mode) return undefined;
     const answers = readAnswers(req, res);
     if (!answers) return undefined;
     try {
-        const { semester, error } = await importSemester(pool, req.body.semester_id);
-        if (error) return sendError(res, error[0], error[1], error[2], { field: error[3] });
+        const semester = await currentSemester(pool);
         const file = await readRosterFile(req.file.buffer);
         if (file.fileError) return sendFileError(res, file);
-        const preview = await buildRosterPreview(pool, semester.id, file, answers);
+        const preview = await buildRosterPreview(pool, { mode, semesterId: semester ? semester.id : null }, file, answers);
         if (preview.error) return sendRefusal(res, preview);
-        return res.json({ success: true, semester, preview });
+        return res.json({ success: true, currentSemester: semester, preview });
     } catch (err) {
         console.error('❌ Roster preview error:', err.message);
         return sendError(res, 500, 'SERVER_ERROR', 'Could not read the file');
     }
 });
 
-// POST /api/admin/roster/import (multipart: file, semester_id, hash, answers?)
-// The same file again: its hash must match the preview the admin confirmed.
+// POST /api/admin/roster/import (multipart: file, mode, hash, answers?, leavers?)
+// The same file again: its hash must match the preview the admin confirmed. leavers: the rows of the
+// preview's possibleLeavers the admin ticked; if one is no longer on the list, nothing is saved (409).
 router.post('/admin/roster/import', ...adminOnly, receiveImportFile, async (req, res) => {
+    const mode = readMode(req, res);
+    if (!mode) return undefined;
     const answers = readAnswers(req, res);
     if (!answers) return undefined;
+    const leavers = readLeavers(req, res);
+    if (!leavers) return undefined;
     try {
         const file = await readRosterFile(req.file.buffer);
         if (file.fileError) return sendFileError(res, file);
         if (req.body.hash !== file.hash) return sendError(res, 409, 'PREVIEW_MISMATCH', 'This is not the file that was previewed: preview it again', { field: 'file' });
         const result = await inRefusableTransaction(async (client) => {
-            const { semester, error } = await importSemester(client, req.body.semester_id, { lock: true });
-            if (error) return { error };
-            return applyRoster(client, semester.id, file, answers, { actorId: req.actor.id });
+            const semester = await currentSemester(client);
+            return applyRoster(client, { mode, semesterId: semester ? semester.id : null, leavers }, file, answers, { actorId: req.actor.id });
         });
         if (result.error) return sendRefusal(res, result);
         res.json({ success: true, summary: result.summary });
@@ -122,8 +154,8 @@ router.post('/admin/roster/import', ...adminOnly, receiveImportFile, async (req,
 router.post('/admin/roster/students', ...adminOnly, async (req, res) => {
     try {
         const result = await inRefusableTransaction(async (client) => {
+            // Migration 036: a current row is enough to apply, so no semester is needed (the stamp is information only)
             const semesterId = await currentSemesterId(client);
-            if (!semesterId) return { error: [409, 'NO_CURRENT_SEMESTER', 'There is no semester to put the student on the list for'] };
             const added = await addRosterEntry(client, semesterId, req.body || {}, { source: 'manual' });
             return added.error ? added : { ...added, semesterId };
         });
@@ -154,28 +186,34 @@ router.delete('/admin/roster/:id', ...adminOnly, requireIdParam('id'), async (re
     }
 });
 
-// POST /api/admin/roster/:id/unstamp: the row stays, but is no longer on the current semester's
-// list (the student cannot start an application for that programme this semester)
-router.post('/admin/roster/:id/unstamp', ...adminOnly, requireIdParam('id'), async (req, res) => {
+// POST /api/admin/roster/:id/leave and /return: the student left that programme, or is back. Only the
+// row changes (left_at and left_by; /return clears both): applications, drafts and accounts never do.
+// A row that left no longer lets the student register or start an application for that programme.
+const setLeft = (left) => async (req, res) => {
     try {
         const result = await inTransaction(async (client) => {
             await lockRoster(client);
-            const row = (await client.query('SELECT id, last_seen_semester_id FROM student_roster WHERE id = $1', [req.ids.id])).rows[0];
+            const row = (await client.query('SELECT id, left_at FROM student_roster WHERE id = $1 FOR UPDATE', [req.ids.id])).rows[0];
             if (!row) return { error: [404, 'ROSTER_ROW_NOT_FOUND', 'This row is not on the student list'] };
-            const semesterId = await currentSemesterId(client);
-            if (!semesterId || row.last_seen_semester_id !== semesterId) {
-                return { error: [409, 'NOT_STAMPED_THIS_SEMESTER', 'This row is not on the current semester\'s list'] };
-            }
-            await client.query('UPDATE student_roster SET last_seen_semester_id = NULL, updated_at = now() WHERE id = $1', [row.id]);
-            return { done: true };
+            if (left && row.left_at) return { error: [409, 'ALREADY_LEFT', 'This student has already left this programme'] };
+            if (!left && !row.left_at) return { error: [409, 'NOT_LEFT', 'This student is current in this programme'] };
+            const saved = (await client.query(
+                left
+                    ? 'UPDATE student_roster SET left_at = now(), left_by = $2, updated_at = now() WHERE id = $1 RETURNING left_at'
+                    : 'UPDATE student_roster SET left_at = NULL, left_by = NULL, updated_at = now() WHERE id = $1 RETURNING left_at',
+                left ? [row.id, req.actor.id] : [row.id]
+            )).rows[0];
+            return { left_at: saved.left_at };
         });
         if (result.error) return sendError(res, result.error[0], result.error[1], result.error[2]);
-        return res.json({ success: true });
+        return res.json({ success: true, left_at: result.left_at });
     } catch (err) {
-        console.error('❌ Roster unstamp error:', err.message);
+        console.error(`❌ Roster ${left ? 'leave' : 'return'} error:`, err.message);
         return sendError(res, 500, 'SERVER_ERROR', 'Could not change the row');
     }
-});
+};
+router.post('/admin/roster/:id/leave', ...adminOnly, requireIdParam('id'), setLeft(true));
+router.post('/admin/roster/:id/return', ...adminOnly, requireIdParam('id'), setLeft(false));
 
 // ---------------------------------------------------------------------------------------------
 // Requests for access
@@ -216,8 +254,9 @@ router.get('/admin/access-requests', ...adminOnly, async (req, res) => {
     }
 });
 
-// POST /api/admin/access-requests/:id/approve: the roster row for the current semester, with the
-// manual add's checks (an existing student's email is never changed). Refused: the request stays open.
+// POST /api/admin/access-requests/:id/approve: the roster row (current; stamped with the current
+// semester, if any), with the manual add's checks (an existing student's email is never changed).
+// Refused: the request stays open.
 router.post('/admin/access-requests/:id/approve', ...adminOnly, requireIdParam('id'), async (req, res) => {
     try {
         const result = await inRefusableTransaction(async (client) => {
@@ -225,7 +264,6 @@ router.post('/admin/access-requests/:id/approve', ...adminOnly, requireIdParam('
             if (!request) return { error: [404, 'REQUEST_NOT_FOUND', 'Request not found'] };
             if (request.status !== 'open') return { error: [409, 'REQUEST_ALREADY_DECIDED', 'This request has already been decided'] };
             const semesterId = await currentSemesterId(client);
-            if (!semesterId) return { error: [409, 'NO_CURRENT_SEMESTER', 'There is no semester to put the student on the list for'] };
             const added = await addRosterEntry(client, semesterId, request, { source: 'request' });
             if (added.error) return added;
             await client.query("UPDATE access_requests SET status = 'approved', decided_by = $2, decided_at = now() WHERE id = $1", [request.id, req.actor.id]);

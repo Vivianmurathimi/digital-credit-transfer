@@ -230,7 +230,8 @@ const removeTestStudents = async () => {
 };
 
 // A test student on the roster (user management Group 1): registering needs the Neptun code and the
-// email on the same roster row. Stamped with the semester students apply to now. Removed with the
+// email on the same current roster row. Stamped with the semester students apply to now, if any
+// (information only since migration 036). Removed with the
 // test students (removeTestStudents: by the test address).
 const addToRoster = async (neptunCode, name, email, programmeId) => pool.query(
     `INSERT INTO student_roster (neptun_code, name, email, programme_id, last_seen_semester_id, source)
@@ -239,34 +240,33 @@ const addToRoster = async (neptunCode, name, email, programmeId) => pool.query(
     [neptunCode, name, email, programmeId]
 );
 
-// Students A and B on this semester's roster for their programme (user management Group 1: applying
-// needs it; a database seeded before the roster has them only in users.programme_id). What the
-// check adds or re-stamps is put back exactly at the end (restoreRoster), also after a crash.
-const rosterChanges = []; // { id, added: true } or { id, stamp: the previous last_seen_semester_id }
+// Students A and B with a current roster row for their programme (migration 036: applying needs a
+// row with left_at IS NULL; a database seeded before the roster has them only in users.programme_id).
+// What the check adds or makes current again is put back exactly at the end (restoreRoster), also
+// after a crash.
+const rosterChanges = []; // { id, added: true } or { id, leftAt, leftBy: the previous left_at / left_by }
 const ensureOnRoster = async (student) => {
     if (!student?.programme_id || !student.neptun_code) return;
-    const semester = (await pool.query(`SELECT ${SEMESTER_NOW} AS id`)).rows[0].id;
-    if (!semester) return;
     const existing = (await pool.query(
-        'SELECT id, last_seen_semester_id FROM student_roster WHERE neptun_code = $1 AND programme_id = $2', [student.neptun_code, student.programme_id]
+        'SELECT id, left_at, left_by FROM student_roster WHERE neptun_code = $1 AND programme_id = $2', [student.neptun_code, student.programme_id]
     )).rows[0];
     if (existing) {
-        if (existing.last_seen_semester_id === semester) return;
-        rosterChanges.push({ id: existing.id, stamp: existing.last_seen_semester_id });
-        await pool.query('UPDATE student_roster SET last_seen_semester_id = $2 WHERE id = $1', [existing.id, semester]);
+        if (existing.left_at === null) return;
+        rosterChanges.push({ id: existing.id, leftAt: existing.left_at, leftBy: existing.left_by });
+        await pool.query('UPDATE student_roster SET left_at = NULL, left_by = NULL WHERE id = $1', [existing.id]);
         return;
     }
     const added = (await pool.query(
         `INSERT INTO student_roster (neptun_code, name, email, programme_id, last_seen_semester_id, source)
-         VALUES ($1, $2, lower($3), $4, $5, 'manual') RETURNING id`,
-        [student.neptun_code, student.name, student.email, student.programme_id, semester]
+         VALUES ($1, $2, lower($3), $4, ${SEMESTER_NOW}, 'manual') RETURNING id`,
+        [student.neptun_code, student.name, student.email, student.programme_id]
     )).rows[0];
     rosterChanges.push({ id: added.id, added: true });
 };
 const restoreRoster = async () => {
     for (const change of rosterChanges.splice(0).reverse()) {
         if (change.added) await pool.query('DELETE FROM student_roster WHERE id = $1', [change.id]);
-        else await pool.query('UPDATE student_roster SET last_seen_semester_id = $2 WHERE id = $1', [change.id, change.stamp]);
+        else await pool.query('UPDATE student_roster SET left_at = $2, left_by = $3 WHERE id = $1', [change.id, change.leftAt, change.leftBy]);
     }
 };
 
@@ -502,10 +502,10 @@ const loadTestData = async () => {
     // A reviewer's programme: the one they are the current main reviewer of (staff_programmes, round 2 Group 1)
     const users = (await pool.query(
         `SELECT u.id, u.role, u.email, u.name, u.neptun_code, u.deactivated_at,
-                -- a student's programme: their roster row for this semester (user management Group 1),
+                -- a student's programme: their current roster row (migration 036), else a row that left,
                 -- else (a database seeded before the roster) the old users.programme_id
                 COALESCE((SELECT r.programme_id FROM student_roster r WHERE u.role = 'student' AND r.neptun_code = u.neptun_code
-                          ORDER BY (r.last_seen_semester_id IS NOT DISTINCT FROM ${SEMESTER_NOW}) DESC, r.id LIMIT 1),
+                          ORDER BY (r.left_at IS NULL) DESC, r.id LIMIT 1),
                          u.programme_id,
                          (SELECT sp.programme_id FROM staff_programmes sp
                           WHERE sp.user_id = u.id AND sp.role = 'main' AND sp.ended_at IS NULL ORDER BY sp.id LIMIT 1)) AS programme_id
@@ -3846,15 +3846,16 @@ const run = async () => {
                     [email, neptun, programmeId]
                 )).rows[0].id;
                 await counted(0, 'An account\'s old programme field does not count (only the roster does)');
+                // Not stamped with this semester (an earlier import): a current row counts all the same (migration 036)
                 await pool.query(
                     `INSERT INTO student_roster (neptun_code, name, email, programme_id, last_seen_semester_id, source)
-                     VALUES ($1, 'Security Check No Courses', $2, $3, $4, 'manual')`,
-                    [neptun, email, programmeId, semesterId]
+                     VALUES ($1, 'Security Check No Courses', $2, $3, NULL, 'manual')`,
+                    [neptun, email, programmeId]
                 );
-                await counted(1, 'With a student on its roster for that semester it is counted');
-                // Still on its roster, but not in that semester's list; an application of this programme still counts
-                await pool.query('UPDATE student_roster SET last_seen_semester_id = NULL WHERE neptun_code = $1 AND programme_id = $2', [neptun, programmeId]);
-                await counted(0, 'Without students for that semester, applications or drafts it is not counted');
+                await counted(1, 'With a current student on its roster it is counted, whatever semester stamped the row');
+                // The student left; an application of this programme still counts
+                await pool.query('UPDATE student_roster SET left_at = now() WHERE neptun_code = $1 AND programme_id = $2', [neptun, programmeId]);
+                await counted(0, 'Once its only student left, without applications or drafts it is not counted');
                 await pool.query(
                     `WITH fixture_course AS (INSERT INTO courses (programme_id, semester_id, course_code, course_name, credits, status) VALUES ($2, ($3)::int, ('NC0')::varchar, 'Fixture course (tests)', 3, 'hidden') ON CONFLICT ON CONSTRAINT courses_programme_semester_code_key DO UPDATE SET course_code = EXCLUDED.course_code RETURNING id) INSERT INTO applications (student_id, programme_id, institutions, target_courses, target_course_code, status, semester_id, target_course_id)
                      VALUES ($1, $2, '[]', '[{"course_code":"NC0","course_name":"No courses"}]', 'NC0', 'pending', $3, COALESCE((('[{"course_code":"NC0","course_name":"No courses"}]')::jsonb->0->>'course_id')::int, (SELECT id FROM fixture_course)))`,
@@ -4160,7 +4161,7 @@ const run = async () => {
         const mail = (key) => `roster-${key}-${stamp.toLowerCase()}${TEST_DOMAIN}`;
         const semesterId = (await pool.query(`SELECT ${SEMESTER_NOW} AS id`)).rows[0].id;
 
-        const routes = [['POST', 'admin/roster/students'], ['DELETE', 'admin/roster/1'], ['POST', 'admin/roster/1/unstamp'],
+        const routes = [['POST', 'admin/roster/students'], ['DELETE', 'admin/roster/1'], ['POST', 'admin/roster/1/leave'], ['POST', 'admin/roster/1/return'],
             ['GET', 'admin/access-requests'], ['POST', 'admin/access-requests/1/approve'], ['POST', 'admin/access-requests/1/reject']];
         for (const [method, path] of routes) {
             await expect(`No token: ${method} /api/${path}`, call(method, path), 401, 'NO_TOKEN');
@@ -4171,28 +4172,30 @@ const run = async () => {
         await expect('Reviewer: roster preview', callForm('admin/roster/preview', { token: R, file: 'x' }), 403, 'FORBIDDEN_ROLE');
         await expect('Student: roster import', callForm('admin/roster/import', { token: A, file: 'x' }), 403, 'FORBIDDEN_ROLE');
 
-        if (!semesterId) {
-            skip('The student roster', 'no semester students apply to');
-        } else {
+        // With or without a semester (migration 036): the import stamps the rows with the current
+        // semester if there is one (information only); who may apply is decided by left_at
+        {
             try {
                 const programmeId = (await pool.query(
                     "INSERT INTO programmes (code, name_hu, name_en, name_de) VALUES ($1, 'Névsor', 'Roster', 'Liste') RETURNING id", [code]
                 )).rows[0].id;
                 const csv = (rows) => ['neptun_code;name;email;programme_code', ...rows.map((r) => r.join(';'))].join('\n');
-                const preview = (file, answers = null, fileName = 'list.csv') => callForm('admin/roster/preview', {
-                    token: S, fields: { semester_id: semesterId, ...(answers ? { answers: JSON.stringify(answers) } : {}) }, file, fileName,
+                const preview = (file, answers = null, fileName = 'list.csv', mode = 'add') => callForm('admin/roster/preview', {
+                    token: S, fields: { mode, ...(answers ? { answers: JSON.stringify(answers) } : {}) }, file, fileName,
                 });
-                const importFile = (file, hash, answers = null, fileName = 'list.csv') => callForm('admin/roster/import', {
-                    token: S, fields: { semester_id: semesterId, hash, ...(answers ? { answers: JSON.stringify(answers) } : {}) }, file, fileName,
+                const importFile = (file, hash, answers = null, fileName = 'list.csv', mode = 'add', leavers = null) => callForm('admin/roster/import', {
+                    token: S, fields: { mode, hash, ...(answers ? { answers: JSON.stringify(answers) } : {}), ...(leavers !== null ? { leavers: typeof leavers === 'string' ? leavers : JSON.stringify(leavers) } : {}) }, file, fileName,
                 });
 
-                // The file
-                await expect('Preview without a file', callForm('admin/roster/preview', { token: S, fields: { semester_id: semesterId } }), 400, 'NO_FILE');
-                await expect('Preview without a semester', callForm('admin/roster/preview', { token: S, file: csv([]) }), 400, 'INVALID_ID');
+                // The file and the mode
+                await expect('Preview without a file', callForm('admin/roster/preview', { token: S, fields: { mode: 'add' } }), 400, 'NO_FILE');
+                await expect('Preview without a mode', callForm('admin/roster/preview', { token: S, file: csv([]) }), 400, 'INVALID_MODE');
+                await expect('Preview with an unknown mode', callForm('admin/roster/preview', { token: S, fields: { mode: 'replace' }, file: csv([]) }), 400, 'INVALID_MODE');
+                await expect('Import without a mode', callForm('admin/roster/import', { token: S, fields: { hash: 'x' }, file: csv([]) }), 400, 'INVALID_MODE');
                 const missing = await preview('neptun;name\nABC123;A');
                 report(missing.status === 400 && missing.code === 'MISSING_COLUMNS' && (missing.body?.columns || []).includes('email'),
                     'A file without the email column is refused, the column named', `${missing.status} ${missing.code}`);
-                await expect('Answers that are not JSON', callForm('admin/roster/preview', { token: S, fields: { semester_id: semesterId, answers: 'nope' }, file: csv([]) }), 400, 'INVALID_ANSWER');
+                await expect('Answers that are not JSON', callForm('admin/roster/preview', { token: S, fields: { mode: 'add', answers: 'nope' }, file: csv([]) }), 400, 'INVALID_ANSWER');
                 await expect('The old .xls format', preview(Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(64)]), null, 'list.xls'), 400, 'XLS_NOT_SUPPORTED');
 
                 // An unknown programme stops it; answered, the .xlsx preview is grouped by programme
@@ -4216,8 +4219,9 @@ const run = async () => {
                 const imported = await importFile(xlsx, ready.body?.preview?.hash, answers, 'list.xlsx');
                 report(imported.status === 200 && imported.body.summary.added === 2 && imported.body.summary.aliasesSaved === 1,
                     'Import: 2 rows added, the unknown code saved as the programme\'s other code', `${imported.status} ${JSON.stringify(imported.body?.summary)}`);
-                const saved = (await pool.query('SELECT last_seen_semester_id, source FROM student_roster WHERE programme_id = $1', [programmeId])).rows;
-                report(saved.length === 2 && saved.every((r) => r.last_seen_semester_id === semesterId && r.source === 'import'), 'Both rows stamped with the semester');
+                const saved = (await pool.query('SELECT last_seen_semester_id, left_at, source FROM student_roster WHERE programme_id = $1', [programmeId])).rows;
+                report(saved.length === 2 && saved.every((r) => r.last_seen_semester_id === semesterId && r.left_at === null && r.source === 'import'),
+                    'Both rows current, stamped with the current semester (or none without one)', JSON.stringify(saved));
                 const again = await preview(xlsx, null, 'list.xlsx');
                 report(again.body?.preview?.ready === true && again.body.preview.totals.seenAgain === 2 && again.body.preview.totals.added === 0,
                     'The same file again: only seen again; the code now matches by itself', JSON.stringify(again.body?.preview?.totals));
@@ -4234,6 +4238,44 @@ const run = async () => {
                 const after = (await pool.query('SELECT name, email, is_verified FROM users WHERE id = $1', [account.id])).rows[0];
                 report(movedImport.status === 200 && movedImport.body.summary.emailsChanged === 1 && after.email === mail('one-new') && after.name === 'Roster One Renamed' && after.is_verified === true,
                     'Neptun wins: the login email and name follow the file, still verified', `${movedImport.status} ${after.email}`);
+
+                // Students who may have left (migration 036): listed by a full import, marked only when ticked
+                const rowOf = async (n) => (await pool.query('SELECT id, left_at, left_by FROM student_roster WHERE neptun_code = $1 AND programme_id = $2', [nep(n), programmeId])).rows[0];
+                const row2 = await rowOf(2);
+                const currentStudents = async () => (await call('GET', 'admin/summary', { token: S })).body?.summary?.currentStudents;
+                const currentBefore = await currentStudents();
+                report(Number.isInteger(currentBefore) && currentBefore >= 2, 'The admin summary counts the current students', `${currentBefore}`);
+                const onlyOne = csv([[nep(1), 'Roster One Renamed', mail('one-new'), code]]);
+                const addPreview = await preview(onlyOne);
+                report(addPreview.status === 200 && addPreview.body.preview.mode === 'add' && addPreview.body.preview.possibleLeavers.length === 0 && addPreview.body.preview.notCompared === null,
+                    'Mode add: nobody is listed as possibly left', `${addPreview.status} ${JSON.stringify(addPreview.body?.preview?.possibleLeavers)}`);
+                const fullPreview = await preview(onlyOne, null, 'list.csv', 'full');
+                const listed = fullPreview.body?.preview?.possibleLeavers || [];
+                report(fullPreview.status === 200 && listed.length === 1 && listed[0].id === row2?.id && listed[0].neptun_code === nep(2) && listed[0].reason === 'missing'
+                    && listed[0].programme?.id === programmeId && listed[0].openApplications === 0 && fullPreview.body.preview.totals.possibleLeavers === 1,
+                    'Mode full: the student of the file\'s programme not in the file is listed as missing, once', JSON.stringify(listed));
+                report(Array.isArray(fullPreview.body?.preview?.notCompared?.programmes) && !fullPreview.body.preview.notCompared.programmes.some((p) => p.id === programmeId),
+                    'Mode full: the programmes not in the file are named as not compared, the file\'s own is not among them');
+                const fullHash = fullPreview.body?.preview?.hash;
+                await expect('Leavers that are not a list of ids', importFile(onlyOne, fullHash, null, 'list.csv', 'full', 'nope'), 400, 'INVALID_LEAVERS');
+                const row1 = await rowOf(1);
+                await expect('Ticking a row that is not on the list of possible leavers', importFile(onlyOne, fullHash, null, 'list.csv', 'full', [row1.id]), 409, 'PREVIEW_CHANGED');
+                report((await rowOf(1)).left_at === null && (await rowOf(2)).left_at === null, 'Refused: nobody is marked as left');
+                const unticked = await importFile(onlyOne, fullHash, null, 'list.csv', 'full', []);
+                report(unticked.status === 200 && unticked.body.summary.left === 0 && (await rowOf(2)).left_at === null,
+                    'Mode full, nothing ticked: the missing student stays current', `${unticked.status} ${JSON.stringify(unticked.body?.summary)}`);
+                const ticked = await importFile(onlyOne, fullHash, null, 'list.csv', 'full', [row2.id]);
+                const row2left = await rowOf(2);
+                report(ticked.status === 200 && ticked.body.summary.left === 1 && row2left.left_at !== null && row2left.left_by === d.admin.id && (await rowOf(1)).left_at === null,
+                    'Mode full, the row ticked: only it is marked as left, by the admin', `${ticked.status} ${JSON.stringify(ticked.body?.summary)}`);
+                report(await currentStudents() === currentBefore - 1, 'The summary counts one current student less');
+                const backFile = csv([rows[1]]);
+                const backPreview = await preview(backFile);
+                report(backPreview.body?.preview?.totals?.returned === 1, 'The preview counts the student who left as returned', JSON.stringify(backPreview.body?.preview?.totals));
+                const back = await importFile(backFile, backPreview.body?.preview?.hash);
+                const row2back = await rowOf(2);
+                report(back.status === 200 && back.body.summary.returned === 1 && row2back.left_at === null && row2back.left_by === null && await currentStudents() === currentBefore,
+                    'Imported again: the student is current again, counted as returned', `${back.status} ${JSON.stringify(back.body?.summary)}`);
 
                 // By hand
                 const byHand = (json) => call('POST', 'admin/roster/students', { token: S, json });
@@ -4252,12 +4294,24 @@ const run = async () => {
                 const search = await call('GET', `admin/students?q=${nep(3).toLowerCase()}`, { token: S });
                 const walk = (search.body?.students || []).find((st) => st.neptun_code === nep(3));
                 const row = walk?.programmes?.[0];
-                report(search.status === 200 && walk?.registered === false && walk.user_id === null && row?.id === programmeId && row.current === true && search.body.currentSemester?.id === semesterId,
-                    'The Students search finds a student only on the roster, with the programme on this semester\'s list', `${search.status} ${walk?.registered} ${row?.current}`);
+                report(search.status === 200 && walk?.registered === false && walk.user_id === null && row?.id === programmeId && row.current === true && row.left_at === null
+                    && (search.body.currentSemester?.id ?? null) === semesterId,
+                    'The Students search finds a student only on the roster, with the programme current', `${search.status} ${walk?.registered} ${row?.current}`);
                 const hit = ((await call('GET', `admin/students?q=${nep(1)}`, { token: S })).body?.students || []).find((st) => st.neptun_code === nep(1));
                 report(hit?.registered === true && hit.user_id === account.id && hit.email === mail('one-new'), 'A registered student is found with their account');
-                await expect("Take a row off this semester's list", call('POST', `admin/roster/${row?.roster_id}/unstamp`, { token: S }), 200);
-                await expect('Take it off again', call('POST', `admin/roster/${row?.roster_id}/unstamp`, { token: S }), 409, 'NOT_STAMPED_THIS_SEMESTER');
+                const left = await call('POST', `admin/roster/${row?.roster_id}/leave`, { token: S });
+                const leftRow = (await pool.query('SELECT left_at, left_by FROM student_roster WHERE id = $1', [row?.roster_id])).rows[0];
+                report(left.status === 200 && !!left.body.left_at && leftRow?.left_at !== null && leftRow.left_by === d.admin.id, 'Mark a row as left: saved, by the admin', `${left.status}`);
+                await expect('Mark it as left again', call('POST', `admin/roster/${row?.roster_id}/leave`, { token: S }), 409, 'ALREADY_LEFT');
+                const leftSearch = ((await call('GET', `admin/students?q=${nep(3).toLowerCase()}`, { token: S })).body?.students || []).find((st) => st.neptun_code === nep(3));
+                report(leftSearch?.programmes?.[0]?.current === false && !!leftSearch.programmes[0].left_at, 'The Students search shows the row as left');
+                const returned = await call('POST', `admin/roster/${row?.roster_id}/return`, { token: S });
+                report(returned.status === 200 && returned.body.left_at === null
+                    && (await pool.query('SELECT left_at, left_by FROM student_roster WHERE id = $1', [row?.roster_id])).rows[0]?.left_at === null, 'Mark it as back: current again', `${returned.status}`);
+                await expect('Mark a current row as back', call('POST', `admin/roster/${row?.roster_id}/return`, { token: S }), 409, 'NOT_LEFT');
+                await expect('Mark a row that does not exist as left', call('POST', 'admin/roster/999999999/leave', { token: S }), 404, 'ROSTER_ROW_NOT_FOUND');
+                await expect('Mark a row with id "abc" as back', call('POST', 'admin/roster/abc/return', { token: S }), 400, 'INVALID_ID');
+                await expect('The old unstamp route is gone', call('POST', `admin/roster/${row?.roster_id}/unstamp`, { token: S }), 404);
                 await expect('Remove the row', call('DELETE', `admin/roster/${row?.roster_id}`, { token: S }), 200);
                 await expect('Remove it again', call('DELETE', `admin/roster/${row?.roster_id}`, { token: S }), 404, 'ROSTER_ROW_NOT_FOUND');
                 await expect('Remove a row with id "abc"', call('DELETE', 'admin/roster/abc', { token: S }), 400, 'INVALID_ID');
@@ -4284,10 +4338,10 @@ const run = async () => {
                 await expect('The queue with an unknown status', call('GET', 'admin/access-requests?status=maybe', { token: S }), 400, 'INVALID_STATUS');
 
                 const approved = await call('POST', `admin/access-requests/${r1}/approve`, { token: S });
-                const r1row = (await pool.query('SELECT source, last_seen_semester_id FROM student_roster WHERE neptun_code = $1', [nep(5)])).rows[0];
+                const r1row = (await pool.query('SELECT source, last_seen_semester_id, left_at FROM student_roster WHERE neptun_code = $1', [nep(5)])).rows[0];
                 const r1req = (await pool.query('SELECT status, decided_by, decided_at FROM access_requests WHERE id = $1', [r1])).rows[0];
-                report(approved.status === 200 && r1row?.source === 'request' && r1row.last_seen_semester_id === semesterId && r1req.status === 'approved' && r1req.decided_by === d.admin.id && !!r1req.decided_at,
-                    'Approve: on the list for this semester; the request recorded as approved, by whom and when', `${approved.status} ${r1req?.status}`);
+                report(approved.status === 200 && r1row?.source === 'request' && r1row.left_at === null && r1row.last_seen_semester_id === semesterId && r1req.status === 'approved' && r1req.decided_by === d.admin.id && !!r1req.decided_at,
+                    'Approve: a current row on the list (stamped with the current semester, if any); the request recorded as approved, by whom and when', `${approved.status} ${r1req?.status}`);
                 await expect('Approve it again', call('POST', `admin/access-requests/${r1}/approve`, { token: S }), 409, 'REQUEST_ALREADY_DECIDED');
                 await expect('Reject an approved request', call('POST', `admin/access-requests/${r1}/reject`, { token: S, json: { reason: 'No' } }), 409, 'REQUEST_ALREADY_DECIDED');
                 await expect('Reject without a reason', call('POST', `admin/access-requests/${r2}/reject`, { token: S, json: { reason: '   ' } }), 400, 'REASON_REQUIRED');
@@ -4314,7 +4368,7 @@ const run = async () => {
         }
     }
 
-    section('4aj. Who may apply for what (user management Group 1): only programmes on this semester\'s list, chosen by the student, checked on the server');
+    section('4aj. Who may apply for what (user management Group 1): only programmes with a current roster row (migration 036), chosen by the student, checked on the server');
     {
         const stamp = Date.now().toString(36).toUpperCase();
         const semesterId = (await pool.query(`SELECT ${SEMESTER_NOW} AS id`)).rows[0].id;
@@ -4355,13 +4409,15 @@ const run = async () => {
                 });
                 const submit = (courseId, programmeId) => call('POST', 'applications', { token: T, json: form(courseId, programmeId) });
                 const saveDraft = (data) => call('PUT', 'drafts/mine', { token: T, json: { version: 1, data } });
-                const roster = (programmeId, stamped) => pool.query(
-                    `INSERT INTO student_roster (neptun_code, name, email, programme_id, last_seen_semester_id, source) VALUES ($1, 'Choice Student', $2, $3, $4, 'manual')
-                     ON CONFLICT ON CONSTRAINT student_roster_neptun_programme_key DO UPDATE SET last_seen_semester_id = EXCLUDED.last_seen_semester_id`,
-                    [neptunCode, email, programmeId, stamped ? semesterId : null]
+                // A roster row, current or marked as left (migration 036). Never stamped with this semester:
+                // the stamp is information only, a row from an earlier semester's import stays current
+                const roster = (programmeId, current) => pool.query(
+                    `INSERT INTO student_roster (neptun_code, name, email, programme_id, last_seen_semester_id, source, left_at) VALUES ($1, 'Choice Student', $2, $3, NULL, 'manual', $4)
+                     ON CONFLICT ON CONSTRAINT student_roster_neptun_programme_key DO UPDATE SET left_at = EXCLUDED.left_at`,
+                    [neptunCode, email, programmeId, current ? null : new Date()]
                 );
 
-                // Not on this semester's list: can log in and see their history, cannot start anything
+                // Not on the list: can log in and see their history, cannot start anything
                 let s = await status();
                 report(s?.state === 'not_on_roster' && s.canSubmit === false && s.programmes?.length === 0, 'Not on the list: the status says so, nothing to apply for', `${s?.state}`);
                 await expect('Not on the list: submit', submit(X.course, X.id), 403, 'NOT_ON_ROSTER');
@@ -4372,12 +4428,16 @@ const run = async () => {
                 s = await status();
                 const me = (await call('GET', 'me', { token: T })).body?.user;
                 report(s?.state === 'not_on_roster' && me?.programmes?.length === 1 && me.programmes[0].canApply === false,
-                    'On the list, but not in this semester\'s import: still cannot apply (the profile shows the programme, not open to apply)', `${s?.state} ${JSON.stringify(me?.programmes)}`);
+                    'On the list, but marked as left: cannot apply (the profile shows the programme, not open to apply)', `${s?.state} ${JSON.stringify(me?.programmes)}`);
+                await expect('Marked as left: submit', submit(X.course, X.id), 403, 'NOT_ON_ROSTER');
+                await expect('Marked as left: save a draft', saveDraft({ programme_id: X.id }), 403, 'NOT_ON_ROSTER');
+                report((await courseIds(X.id)).length === 0, 'Marked as left: no courses offered');
+                await expect('Marked as left: their applications can still be read', call('GET', 'applications/mine', { token: T }), 200);
 
-                // One programme on this semester's list: it is the one, chosen or not
+                // One current programme on the list (from an earlier import, not stamped with this semester): it is the one, chosen or not
                 await roster(X.id, true);
                 s = await status();
-                report(s?.canSubmit === true && s.programmes.map((p) => p.id).join() === String(X.id), 'On this semester\'s list for one programme: it is offered');
+                report(s?.canSubmit === true && s.programmes.map((p) => p.id).join() === String(X.id), 'Current on the list for one programme (whatever semester stamped it): it is offered');
                 report((await courseIds()).join() === String(X.course), 'Its courses are offered without choosing');
                 await expect('One programme, none chosen: passes the programme and course checks', submit(X.course), 403, 'FILES_NOT_OWNED');
                 await expect("A course of another programme", submit(Y.course), 400, 'COURSE_NOT_IN_PROGRAMME');
@@ -4492,6 +4552,12 @@ const run = async () => {
             && unknownCode.body?.error === otherEmail.body?.error && !unknownCode.body?.field && !otherEmail.body?.field,
         'Not on the list: a wrong Neptun code and a wrong email get the same answer, naming no field', `${unknownCode.code} / ${otherEmail.code}`);
         report((await pool.query('SELECT count(*)::int AS n FROM users WHERE neptun_code = $1', [rosterNeptun])).rows[0].n === 0, 'Nothing was created for them');
+        // A student who left (migration 036): the right Neptun code and email, the same answer as not on the list
+        await pool.query('UPDATE student_roster SET left_at = now() WHERE neptun_code = $1', [rosterNeptun]);
+        const leftStudent = await call('POST', 'register', { json: newStudent({ neptun_code: rosterNeptun, email: rosterEmail }) });
+        report(leftStudent.status === 400 && leftStudent.code === 'ROSTER_NO_MATCH' && leftStudent.body?.error === unknownCode.body?.error && !leftStudent.body?.field
+            && (await pool.query('SELECT count(*)::int AS n FROM users WHERE neptun_code = $1', [rosterNeptun])).rows[0].n === 0,
+        'Marked as left: registering gets the same answer as not on the list, nothing created', `${leftStudent.status} ${leftStudent.code}`);
         if (d.studentA.neptun_code) {
             // Lower case and spaces must not get around the one-account rule
             const added = await pool.query(

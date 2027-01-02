@@ -343,8 +343,8 @@ router.get('/admin/catalogue', ...adminOnly, async (req, res) => {
             `SELECT p.id, p.code, p.name_en, p.name_hu, p.name_de, p.status,
                     -- fixes 1b: the other codes the import treats as this programme
                     COALESCE((SELECT array_agg(pa.alias_code ORDER BY pa.alias_code) FROM programme_aliases pa WHERE pa.programme_id = p.id), '{}') AS aliases,
-                    -- students on its roster for the chosen semester (user management Group 1)
-                    (SELECT count(*)::int FROM student_roster sr WHERE sr.programme_id = p.id AND sr.last_seen_semester_id = $1) AS students,
+                    -- students with a current row on its roster (user management Group 1; migration 036)
+                    (SELECT count(*)::int FROM student_roster sr WHERE sr.programme_id = p.id AND sr.left_at IS NULL) AS students,
                     (SELECT count(*)::int FROM applications a WHERE a.programme_id = p.id) AS applications,
                     -- no active course in the chosen semester: the "No courses this semester" chip
                     ${noActiveCoursesSql('p.id', '$1')} AS no_courses

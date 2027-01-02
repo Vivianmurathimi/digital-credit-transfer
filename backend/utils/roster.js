@@ -6,13 +6,15 @@ const { domainOf, isValidDomain } = require('./domains');
 const { periodFor } = require('./applicationPeriod');
 
 // The student roster (user management Group 1; migration 032): who may register, and for which
-// programmes they may apply in which semester.
+// programmes they may apply. Since migration 036 a row is current until the student leaves the
+// programme (left_at); the semester stamp (last_seen_semester_id) is information only.
 //
 //   readRosterFile(buffer)                                 the file's rows, checked; nothing read from the database
-//   buildRosterPreview(db, semesterId, file, answers)      what an import would change, grouped by programme; saves nothing
-//   applyRoster(client, semesterId, file, answers, opts)   saves it (inside the caller's transaction)
+//   buildRosterPreview(db, options, file, answers)         what an import would change, grouped by programme, and who
+//                                                          may have left; saves nothing (options: { mode, semesterId })
+//   applyRoster(client, options, file, answers, opts)      saves it (inside the caller's transaction)
 //   addRosterEntry(client, semesterId, input, opts)        one student by hand (or an approved access request)
-//   eligibleProgrammes(db, userId, semesterId)             the programmes a student may apply for in that semester
+//   eligibleProgrammes(db, userId, semesterId)             the programmes a student may apply for (current rows)
 //
 // Rules:
 //   - A row is a student AND a programme; it is matched by Neptun code + programme.
@@ -25,7 +27,18 @@ const { periodFor } = require('./applicationPeriod');
 //   - Each programme in the file goes through utils/programmeMatch.js (classifyProgramme). One
 //     that is ambiguous or unknown stops the import until the admin maps it to an existing
 //     programme (its code is saved as another code of it) or skips its rows. Never creates one.
-//   - Every saved row is stamped with the import's semester (last_seen_semester_id).
+//   - Every saved row is stamped with the current semester if there is one (last_seen_semester_id,
+//     information only since migration 036).
+//   - The import has a mode: 'add' (only adds and updates) or 'full' (the file is the whole list of
+//     the programmes in it). The preview lists the current rows that may have ended (possibleLeavers):
+//       missing          full only: a current row of a programme that is in the file, whose student
+//                        is not in the file for that programme (a refused row counts as there)
+//       other_programme  both modes: a student in the file with a current row in a programme that is
+//                        not among their rows in the file
+//     Programmes not in the file, and skipped ones, are not compared (notCompared). The admin ticks who
+//     really left; the import marks only those rows (left_at, left_by), never anyone else.
+//   - A row that left becomes current again when the student comes back in an import, a manual add
+//     or an approved request ("returned"; left_at and left_by are cleared).
 //   - Never deletes a roster row and never deactivates an account.
 //   - A row is refused (shown as an error, the others still go in) when its email's domain is not
 //     on the admin's list, the email belongs to another account (a student with another Neptun
@@ -97,7 +110,11 @@ const readRosterFile = async (buffer) => {
     }
 
     const errors = [];
-    const fail = (row, code, field, neptun) => errors.push({ row, code, field, ...(neptun ? { neptun_code: neptun } : {}) });
+    // programme_code: the row's code when it is a valid one (a refused row protects its student from
+    // being listed as missing in that programme; without a readable code, in every programme)
+    const fail = (row, code, field, neptun, programme) => errors.push({
+        row, code, field, ...(neptun ? { neptun_code: neptun } : {}), ...(programme && PROGRAMME_CODE.test(programme) ? { programme_code: programme } : {}),
+    });
     const programmeNames = new Map(); // code -> name ('' when the file gives none)
     const seen = new Set();
     let entries = [];
@@ -112,14 +129,15 @@ const readRosterFile = async (buffer) => {
         };
         const programmeName = r.programme_name.trim();
         const problem = checkPerson(entry);
-        if (problem) { fail(rowNumber, problem[0], problem[1], entry.neptun_code); continue; }
-        if (!entry.programme_code) { fail(rowNumber, 'MISSING_VALUE', 'programme_code', entry.neptun_code); continue; }
-        if (!PROGRAMME_CODE.test(entry.programme_code)) { fail(rowNumber, 'INVALID_PROGRAMME_CODE', 'programme_code', entry.neptun_code); continue; }
-        if (programmeName.length > MAX_PROGRAMME_NAME) { fail(rowNumber, 'NAME_TOO_LONG', 'programme_name', entry.neptun_code); continue; }
-        const knownName = programmeNames.get(entry.programme_code);
-        if (knownName && programmeName && knownName !== programmeName) { fail(rowNumber, 'PROGRAMME_NAME_CONFLICT', 'programme_name', entry.neptun_code); continue; }
-        const key = `${entry.neptun_code}|${entry.programme_code}`;
-        if (seen.has(key)) { fail(rowNumber, 'DUPLICATE_ROW', 'neptun_code', entry.neptun_code); continue; }
+        const code = entry.programme_code;
+        if (problem) { fail(rowNumber, problem[0], problem[1], entry.neptun_code, code); continue; }
+        if (!code) { fail(rowNumber, 'MISSING_VALUE', 'programme_code', entry.neptun_code); continue; }
+        if (!PROGRAMME_CODE.test(code)) { fail(rowNumber, 'INVALID_PROGRAMME_CODE', 'programme_code', entry.neptun_code); continue; }
+        if (programmeName.length > MAX_PROGRAMME_NAME) { fail(rowNumber, 'NAME_TOO_LONG', 'programme_name', entry.neptun_code, code); continue; }
+        const knownName = programmeNames.get(code);
+        if (knownName && programmeName && knownName !== programmeName) { fail(rowNumber, 'PROGRAMME_NAME_CONFLICT', 'programme_name', entry.neptun_code, code); continue; }
+        const key = `${entry.neptun_code}|${code}`;
+        if (seen.has(key)) { fail(rowNumber, 'DUPLICATE_ROW', 'neptun_code', entry.neptun_code, code); continue; }
         seen.add(key);
         if (!knownName) programmeNames.set(entry.programme_code, programmeName);
         entries.push(entry);
@@ -135,12 +153,12 @@ const readRosterFile = async (buffer) => {
     const refused = new Set();
     for (const rows of byNeptun.values()) {
         if (new Set(rows.map((e) => `${e.name}|${e.email}`)).size > 1) {
-            for (const e of rows) { refused.add(e); fail(e.row, 'NEPTUN_CONFLICT', 'neptun_code', e.neptun_code); }
+            for (const e of rows) { refused.add(e); fail(e.row, 'NEPTUN_CONFLICT', 'neptun_code', e.neptun_code, e.programme_code); }
         }
     }
     for (const rows of byEmail.values()) {
         if (new Set(rows.map((e) => e.neptun_code)).size > 1) {
-            for (const e of rows) if (!refused.has(e)) { refused.add(e); fail(e.row, 'EMAIL_CONFLICT', 'email', e.neptun_code); }
+            for (const e of rows) if (!refused.has(e)) { refused.add(e); fail(e.row, 'EMAIL_CONFLICT', 'email', e.neptun_code, e.programme_code); }
         }
     }
     entries = entries.filter((e) => !refused.has(e));
@@ -198,7 +216,9 @@ const resolveRosterProgrammes = (programmes, file, answers = {}) => {
 
 /**
  * @param {Array<{ row, neptun_code, name, email, programme_id }>} entries  normalised and checked by checkPerson
- * @returns {Promise<object>} { saves, newRows, updatedRows, unchanged, otherRowsUpdated, accountChanges, people, errors }
+ * @returns {Promise<object>} { saves, newRows, updatedRows, returnedRows, unchanged, otherRowsUpdated, accountChanges, people, errors }
+ *   returnedRows: rows the student had left (left_at set) that become current again (with `before`
+ *   when the name or email changes too); counted only there, not as updated or unchanged
  *   errors: { row, neptun_code, programme_id, code, field }
  */
 const planRoster = async (db, entries) => {
@@ -221,7 +241,7 @@ const planRoster = async (db, entries) => {
     const emails = [...new Set(unique.map((e) => e.email))];
 
     const [rosterRows, accounts, emailOwners, emailOnRoster, domains] = await Promise.all([
-        db.query('SELECT id, neptun_code, name, email, programme_id, last_seen_semester_id FROM student_roster WHERE neptun_code = ANY($1)', [neptuns]),
+        db.query('SELECT id, neptun_code, name, email, programme_id, last_seen_semester_id, left_at FROM student_roster WHERE neptun_code = ANY($1)', [neptuns]),
         db.query("SELECT id, neptun_code, name, email, preferred_language FROM users WHERE role = 'student' AND neptun_code = ANY($1)", [neptuns]),
         db.query('SELECT id, email, role, neptun_code FROM users WHERE email = ANY($1)', [emails]),
         db.query('SELECT DISTINCT neptun_code, email FROM student_roster WHERE email = ANY($1)', [emails]),
@@ -232,6 +252,7 @@ const planRoster = async (db, entries) => {
     const saves = [];
     const newRows = [];
     const updatedRows = [];
+    const returnedRows = [];
     const unchanged = [];
     const otherRowsUpdated = [];
     const accountChanges = [];
@@ -260,8 +281,10 @@ const planRoster = async (db, entries) => {
             saves.push(e);
             const existing = theirRows.find((r) => r.programme_id === e.programme_id);
             const item = { row: e.row, neptun_code: neptun, programme_id: e.programme_id, name, email };
+            const changed = existing && (existing.name !== name || existing.email !== email);
             if (!existing) newRows.push(item);
-            else if (existing.name !== name || existing.email !== email) updatedRows.push({ ...item, before: { name: existing.name, email: existing.email } });
+            else if (existing.left_at) returnedRows.push({ ...item, left_at: existing.left_at, ...(changed ? { before: { name: existing.name, email: existing.email } } : {}) });
+            else if (changed) updatedRows.push({ ...item, before: { name: existing.name, email: existing.email } });
             else unchanged.push(item);
         }
         // Their rows in other programmes follow the person's name and email
@@ -270,7 +293,7 @@ const planRoster = async (db, entries) => {
             if (r.name !== name || r.email !== email) otherRowsUpdated.push({ neptun_code: neptun, programme_id: r.programme_id, before: { name: r.name, email: r.email }, after });
         }
     }
-    return { saves, newRows, updatedRows, unchanged, otherRowsUpdated, accountChanges, people, errors };
+    return { saves, newRows, updatedRows, returnedRows, unchanged, otherRowsUpdated, accountChanges, people, errors };
 };
 
 /**
@@ -284,7 +307,11 @@ const applyPlan = async (client, plan, semesterId, source) => {
             `INSERT INTO student_roster (neptun_code, name, email, programme_id, last_seen_semester_id, source)
              VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT ON CONSTRAINT student_roster_neptun_programme_key
-             DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email, last_seen_semester_id = EXCLUDED.last_seen_semester_id, updated_at = now()`,
+             DO UPDATE SET name = EXCLUDED.name, email = EXCLUDED.email, updated_at = now(),
+                 -- a student who left and is back: current again
+                 left_at = NULL, left_by = NULL,
+                 -- information only: without a current semester the last one stays
+                 last_seen_semester_id = COALESCE(EXCLUDED.last_seen_semester_id, student_roster.last_seen_semester_id)`,
             [e.neptun_code, e.name, e.email, e.programme_id, semesterId, source]
         );
     }
@@ -319,11 +346,95 @@ const applyPlan = async (client, plan, semesterId, source) => {
     }
     return {
         summary: {
-            added: plan.newRows.length, updated: plan.updatedRows.length, seenAgain: plan.unchanged.length,
+            added: plan.newRows.length, updated: plan.updatedRows.length, returned: plan.returnedRows.length, seenAgain: plan.unchanged.length,
             otherRowsUpdated, accountsUpdated: plan.accountChanges.length, emailsChanged: notices.length, refused: plan.errors.length,
         },
         notices,
     };
+};
+
+// ---------------------------------------------------------------------------------------------
+// 3b. Who may have left (the preview lists them; the admin ticks who really left)
+// ---------------------------------------------------------------------------------------------
+
+const IMPORT_MODES = ['add', 'full'];
+// Applications still being decided, counted per roster row in the list of possible leavers
+const OPEN_APPLICATION_STATUSES = ['pending', 'needs_info', 'awaiting_committee'];
+
+/**
+ * The current rows that may have ended with this file (see the rules at the top). Each row once;
+ * missing wins over other_programme. Worked out from the database as it is now: the import itself
+ * only adds rows to the file's programmes, so it never changes this list.
+ * @param {Array} used     the file's programme groups that are matched or mapped (not skipped)
+ * @param {Array} skipped  the skipped groups
+ * @returns {Promise<{ possibleLeavers: Array, notCompared: object | null }>}
+ *   item: { id, neptun_code, name, programme, reason: 'missing' | 'other_programme', openApplications }
+ */
+const findPossibleLeavers = async (db, mode, file, used, skipped) => {
+    const programmeFor = new Map(used.map((g) => [g.code, g.programme.id]));
+    const skippedCodes = new Set(skipped.map((g) => g.code));
+    const compared = [...new Set(used.map((g) => g.programme.id))];
+
+    // Who the file has, per programme: its rows, also the refused ones
+    const present = new Set();                // `${neptun}|${programmeId}`
+    const protectedEverywhere = new Set();    // a refused row whose programme can't be read
+    const rowsInSkipped = new Set();          // students with a row in a skipped programme
+    const inFile = new Set();                 // students with a valid row of a compared programme
+    for (const e of file.entries) {
+        if (programmeFor.has(e.programme_code)) {
+            present.add(`${e.neptun_code}|${programmeFor.get(e.programme_code)}`);
+            inFile.add(e.neptun_code);
+        } else if (skippedCodes.has(e.programme_code)) rowsInSkipped.add(e.neptun_code);
+    }
+    for (const err of file.errors) {
+        if (!err.neptun_code) continue;
+        if (err.programme_code && programmeFor.has(err.programme_code)) present.add(`${err.neptun_code}|${programmeFor.get(err.programme_code)}`);
+        else if (err.programme_code && skippedCodes.has(err.programme_code)) rowsInSkipped.add(err.neptun_code);
+        else protectedEverywhere.add(err.neptun_code);
+    }
+
+    const { rows } = await db.query(
+        `SELECT r.id, r.neptun_code, r.name, r.programme_id,
+                p.id AS p_id, p.code, p.name_hu, p.name_en, p.name_de, p.status,
+                (SELECT count(*)::int FROM applications a JOIN users u ON u.id = a.student_id
+                 WHERE u.neptun_code = r.neptun_code AND u.role = 'student' AND a.programme_id = r.programme_id AND a.status = ANY($4)) AS open_applications
+         FROM student_roster r JOIN programmes p ON p.id = r.programme_id
+         WHERE r.left_at IS NULL AND (($1 AND r.programme_id = ANY($2)) OR r.neptun_code = ANY($3))
+         ORDER BY p.code, r.name, r.neptun_code`,
+        [mode === 'full', compared, [...inFile], OPEN_APPLICATION_STATUSES]
+    );
+    const possibleLeavers = [];
+    for (const r of rows) {
+        const there = present.has(`${r.neptun_code}|${r.programme_id}`) || protectedEverywhere.has(r.neptun_code);
+        if (there) continue;
+        let reason = null;
+        if (mode === 'full' && compared.includes(r.programme_id)) reason = 'missing';
+        // Their row in a skipped programme might be this one: not listed
+        else if (inFile.has(r.neptun_code) && !rowsInSkipped.has(r.neptun_code)) reason = 'other_programme';
+        if (!reason) continue;
+        possibleLeavers.push({
+            id: r.id, neptun_code: r.neptun_code, name: r.name,
+            programme: { id: r.p_id, code: r.code, name_hu: r.name_hu, name_en: r.name_en, name_de: r.name_de, status: r.status },
+            reason, openApplications: r.open_applications,
+        });
+    }
+
+    // Full mode compares only the file's programmes: the others with current rows, and the skipped ones, are named
+    let notCompared = null;
+    if (mode === 'full') {
+        const others = (await db.query(
+            `SELECT p.id, p.code, p.name_hu, p.name_en, p.name_de, p.status, count(*)::int AS current_rows
+             FROM student_roster r JOIN programmes p ON p.id = r.programme_id
+             WHERE r.left_at IS NULL AND NOT (r.programme_id = ANY($1))
+             GROUP BY p.id ORDER BY p.code`,
+            [compared]
+        )).rows;
+        notCompared = {
+            programmes: others.map(({ current_rows: currentRows, ...p }) => ({ ...p, currentRows })),
+            skipped: skipped.map((g) => ({ code: g.code, name: g.name })),
+        };
+    }
+    return { possibleLeavers, notCompared };
 };
 
 // One import, manual add or approval at a time (a second one waits for this one)
@@ -334,12 +445,16 @@ const lockRoster = (client) => client.query("SELECT pg_advisory_xact_lock(hashte
 // ---------------------------------------------------------------------------------------------
 
 /**
- * What importing this file for this semester would change. Saves nothing.
+ * What importing this file would change. Saves nothing.
+ * @param {{ mode: 'add' | 'full', semesterId: number | null }} options  semesterId: the current semester
+ *   the rows are stamped with (information only), or null
  * @param {Record<code, { id } | 'skip'>} answers  the admin's answers for ambiguous / unknown programmes
  * @returns {Promise<object>}  { ready: false, programmes } while a programme is unanswered, else the
- *   preview grouped by programme: { ready: true, groups, skipped, accountChanges, otherRowsUpdated, errors, totals }
+ *   preview grouped by programme: { ready: true, groups, skipped, possibleLeavers, notCompared,
+ *   accountChanges, otherRowsUpdated, errors, totals }
  */
-const buildRosterPreview = async (db, semesterId, file, answers = {}) => {
+const buildRosterPreview = async (db, { mode, semesterId = null }, file, answers = {}) => {
+    if (!IMPORT_MODES.includes(mode)) return refusal(400, 'INVALID_MODE', 'Choose how to import: add or full', 'mode');
     const programmes = await loadProgrammes(db);
     const resolved = resolveRosterProgrammes(programmes, file, answers);
     if (resolved.error) return resolved;
@@ -348,7 +463,7 @@ const buildRosterPreview = async (db, semesterId, file, answers = {}) => {
         code: g.code, name: g.name, kind: g.kind, decision: g.decision, programme: g.programme || null,
         candidates: g.candidates || [], rows: rowsOf(g.code).length, rowRanges: rowRanges(rowsOf(g.code)),
     });
-    const base = { hash: file.hash, format: file.format, rows: file.rowCount, semesterId };
+    const base = { hash: file.hash, format: file.format, rows: file.rowCount, mode, semesterId };
     if (resolved.groups.some((g) => !g.decision)) {
         return { ...base, ready: false, programmes: resolved.groups.map(describe), errors: file.errors };
     }
@@ -364,7 +479,7 @@ const buildRosterPreview = async (db, semesterId, file, answers = {}) => {
     for (const g of used) {
         let group = groups.find((x) => x.programme.id === g.programme.id);
         if (!group) {
-            group = { programme: g.programme, fileCodes: [], newRows: [], updatedRows: [], unchanged: 0, errors: [] };
+            group = { programme: g.programme, fileCodes: [], newRows: [], updatedRows: [], returnedRows: [], unchanged: 0, errors: [] };
             groups.push(group);
         }
         group.fileCodes.push({ code: g.code, name: g.name, decision: g.decision, aliasToSave: !!g.saveAlias });
@@ -372,21 +487,24 @@ const buildRosterPreview = async (db, semesterId, file, answers = {}) => {
     const groupOf = (programmeId) => groups.find((x) => x.programme.id === programmeId);
     for (const r of plan.newRows) groupOf(r.programme_id).newRows.push(r);
     for (const r of plan.updatedRows) groupOf(r.programme_id).updatedRows.push(r);
+    for (const r of plan.returnedRows) groupOf(r.programme_id).returnedRows.push(r);
     for (const r of plan.unchanged) groupOf(r.programme_id).unchanged += 1;
     for (const e of plan.errors) groupOf(e.programme_id).errors.push(e);
     const byId = new Map(programmes.map((p) => [p.id, programmeOf(p)]));
-    const skipped = resolved.groups.filter((g) => g.decision === 'skip').map(describe);
+    const skippedGroups = resolved.groups.filter((g) => g.decision === 'skip');
+    const skipped = skippedGroups.map(describe);
+    const { possibleLeavers, notCompared } = await findPossibleLeavers(db, mode, file, used, skippedGroups);
 
     const preview = {
-        ...base, ready: true, groups, skipped,
+        ...base, ready: true, groups, skipped, possibleLeavers, notCompared,
         accountChanges: plan.accountChanges,
         otherRowsUpdated: plan.otherRowsUpdated.map((r) => ({ ...r, programme: byId.get(r.programme_id) || null })),
         errors: file.errors,
         aliasesToSave: used.filter((g) => g.saveAlias).map((g) => ({ code: g.code, programme_id: g.programme.id })),
         totals: {
-            added: plan.newRows.length, updated: plan.updatedRows.length, seenAgain: plan.unchanged.length,
+            added: plan.newRows.length, updated: plan.updatedRows.length, returned: plan.returnedRows.length, seenAgain: plan.unchanged.length,
             refused: plan.errors.length + file.errors.length, skipped: skipped.reduce((n, g) => n + g.rows, 0),
-            accountsUpdated: plan.accountChanges.length,
+            accountsUpdated: plan.accountChanges.length, possibleLeavers: possibleLeavers.length,
         },
     };
     // What applyRoster saves; not enumerable, so it is never sent to the browser with the preview
@@ -396,17 +514,26 @@ const buildRosterPreview = async (db, semesterId, file, answers = {}) => {
 
 /**
  * Saves the import (call inside a transaction; the caller rolls back on an error). Everything is
- * worked out again first, so what is saved is what the current database and the file say.
- * @param {{ actorId?: number }} options  who imports (recorded on the programme codes it saves)
+ * worked out again first, under the roster lock, so what is saved is what the current database and
+ * the file say.
+ * @param {{ mode, semesterId, leavers?: number[] }} options  leavers: the roster row ids the admin ticked
+ *   in the preview's possibleLeavers. Each must still be on the list worked out now, or nothing is
+ *   saved (409 PREVIEW_CHANGED); only these rows are marked as left.
+ * @param {{ actorId?: number }} opts  who imports (recorded on the programme codes it saves, and as left_by)
  * @returns {Promise<{ error?: Array, summary?: object, notices?: Array }>}
  */
-const applyRoster = async (client, semesterId, file, answers = {}, { actorId = null } = {}) => {
+const applyRoster = async (client, { mode, semesterId = null, leavers = [] }, file, answers = {}, { actorId = null } = {}) => {
     await lockRoster(client);
-    const preview = await buildRosterPreview(client, semesterId, file, answers);
+    const preview = await buildRosterPreview(client, { mode, semesterId }, file, answers);
     if (preview.error) return preview;
     if (!preview.ready) {
         const undecided = preview.programmes.filter((g) => !g.decision).map((g) => g.code);
         return refusal(409, 'PROGRAMME_DECISION_NEEDED', `Answer for ${undecided.join(', ')} first: an existing programme or skip`, 'answers', { undecided });
+    }
+    const onList = new Set(preview.possibleLeavers.map((x) => x.id));
+    const notOnList = leavers.filter((id) => !onList.has(id));
+    if (notOnList.length > 0) {
+        return refusal(409, 'PREVIEW_CHANGED', 'The list of students who may have left has changed: preview the file again', 'leavers', { ids: notOnList });
     }
     let aliasesSaved = 0;
     for (const a of preview.aliasesToSave) {
@@ -416,8 +543,13 @@ const applyRoster = async (client, semesterId, file, answers = {}, { actorId = n
     }
     const outcome = await applyPlan(client, preview.plan, semesterId, 'import');
     if (outcome.error) return outcome;
+    // Only the ticked rows (all still current: they are on the list just worked out, under the lock)
+    const left = leavers.length === 0 ? 0 : (await client.query(
+        'UPDATE student_roster SET left_at = now(), left_by = $2, updated_at = now() WHERE id = ANY($1) AND left_at IS NULL',
+        [leavers, actorId]
+    )).rowCount;
     return {
-        summary: { ...outcome.summary, refused: preview.totals.refused, skipped: preview.totals.skipped, aliasesSaved },
+        summary: { ...outcome.summary, refused: preview.totals.refused, skipped: preview.totals.skipped, aliasesSaved, left },
         notices: outcome.notices,
     };
 };
@@ -456,7 +588,8 @@ const checkRosterEntry = (input) => {
  * changes an existing student's email: an email that differs from their account's or their roster
  * rows' is refused (EMAIL_DIFFERS_FROM_EXISTING).
  * @param {{ source?: 'manual' | 'request' }} options
- * @returns {Promise<{ error?: Array, outcome?: 'added' | 'updated' | 'seen_again', summary?, notices? }>}
+ * @returns {Promise<{ error?: Array, outcome?: 'added' | 'returned' | 'updated' | 'seen_again', summary?, notices? }>}
+ *   returned: the student had left this programme and is current again
  */
 const addRosterEntry = async (client, semesterId, input, { source = 'manual' } = {}) => {
     const checked = checkRosterEntry(input);
@@ -483,7 +616,7 @@ const addRosterEntry = async (client, semesterId, input, { source = 'manual' } =
     }
     const outcome = await applyPlan(client, plan, semesterId, source);
     if (outcome.error) return outcome;
-    const kind = plan.newRows.length ? 'added' : (plan.updatedRows.length ? 'updated' : 'seen_again');
+    const kind = plan.newRows.length ? 'added' : plan.returnedRows.length ? 'returned' : (plan.updatedRows.length ? 'updated' : 'seen_again');
     return { outcome: kind, summary: outcome.summary, notices: outcome.notices, entry };
 };
 
@@ -498,8 +631,9 @@ const addRosterEntry = async (client, semesterId, input, { source = 'manual' } =
 const currentSemesterId = async (db) => (await periodFor(db)).semester?.id ?? null;
 
 /**
- * The programmes a student may apply for in a semester: their roster rows stamped with that
- * semester, active programmes only (a hidden one takes no new applications).
+ * The programmes a student may apply for: their current roster rows (left_at IS NULL, migration 036),
+ * active programmes only (a hidden one takes no new applications). semesterId is the semester a new
+ * application would go to: none, nothing to apply for (the page explains there is no semester).
  * @returns {Promise<Array<{ id, code, name_hu, name_en, name_de }>>}
  */
 const eligibleProgrammes = async (db, userId, semesterId) => {
@@ -509,18 +643,18 @@ const eligibleProgrammes = async (db, userId, semesterId) => {
          FROM users u
          JOIN student_roster r ON r.neptun_code = u.neptun_code
          JOIN programmes p ON p.id = r.programme_id AND p.status = 'active'
-         WHERE u.id = $1 AND u.role = 'student' AND r.last_seen_semester_id = $2
+         WHERE u.id = $1 AND u.role = 'student' AND r.left_at IS NULL
          ORDER BY p.code`,
-        [userId, semesterId]
+        [userId]
     )).rows;
 };
 
 /**
- * Where a student stands for new applications in a semester (the semester a new application would
- * go to):
- *   eligible          stamped for at least one active programme: `programmes` are the ones to choose from
- *   not_on_roster     no roster row stamped with that semester (not in this semester's import)
- *   programme_hidden  stamped, but every such programme is hidden (takes no new applications)
+ * Where a student stands for new applications (semesterId: the semester a new application would go
+ * to; none, nothing to apply for: the callers show the period's own "no semester" state instead):
+ *   eligible          a current row of at least one active programme: `programmes` are the ones to choose from
+ *   not_on_roster     no current roster row (never on the list, or left every programme)
+ *   programme_hidden  current rows, but every such programme is hidden (takes no new applications)
  * @returns {Promise<{ state: 'eligible' | 'not_on_roster' | 'programme_hidden', programmes: Array }>}
  */
 const studentStanding = async (db, userId, semesterId) => {
@@ -530,9 +664,9 @@ const studentStanding = async (db, userId, semesterId) => {
          FROM users u
          JOIN student_roster r ON r.neptun_code = u.neptun_code
          JOIN programmes p ON p.id = r.programme_id
-         WHERE u.id = $1 AND u.role = 'student' AND r.last_seen_semester_id = $2
+         WHERE u.id = $1 AND u.role = 'student' AND r.left_at IS NULL
          ORDER BY p.code`,
-        [userId, semesterId]
+        [userId]
     )).rows;
     const programmes = rows.filter((p) => p.status === 'active').map(({ status: _, ...p }) => p);
     if (rows.length === 0) return { state: 'not_on_roster', programmes };
@@ -541,7 +675,7 @@ const studentStanding = async (db, userId, semesterId) => {
 
 // The refusals when a student can't start an application (403, with a reason the page explains)
 const STANDING_REFUSALS = {
-    not_on_roster: [403, 'NOT_ON_ROSTER', 'You are not on this semester\'s student list, so you cannot start a new application'],
+    not_on_roster: [403, 'NOT_ON_ROSTER', 'You are not on the student list, so you cannot start a new application'],
     programme_hidden: [403, 'PROGRAMME_HIDDEN', 'Your programme takes no new applications at the moment'],
 };
 
@@ -561,16 +695,16 @@ const chooseProgramme = async (db, userId, semesterId, requested, { required = t
     }
     const id = Number(requested);
     const programme = Number.isInteger(id) ? standing.programmes.find((p) => p.id === id) : undefined;
-    if (!programme) return { error: [403, 'NOT_ELIGIBLE_FOR_PROGRAMME', 'You cannot apply for this programme this semester', 'programme_id'] };
+    if (!programme) return { error: [403, 'NOT_ELIGIBLE_FOR_PROGRAMME', 'You cannot apply for this programme', 'programme_id'] };
     return { programme, programmes: standing.programmes };
 };
 
 /**
- * Every roster programme of a student (also ones not stamped for this semester), for their profile
- * and the admin: { id, code, names, status, last_seen_semester_id, last_seen_semester_name }.
+ * Every roster programme of a student (also ones they left), for their profile and the admin:
+ * { id, code, names, status, roster_id, left_at, last_seen_semester_id, last_seen_semester_name }.
  */
 const rosterProgrammesOf = async (db, userId) => (await db.query(
-    `SELECT p.id, p.code, p.name_hu, p.name_en, p.name_de, p.status, r.id AS roster_id,
+    `SELECT p.id, p.code, p.name_hu, p.name_en, p.name_de, p.status, r.id AS roster_id, r.left_at,
             r.last_seen_semester_id, s.name AS last_seen_semester_name
      FROM users u
      JOIN student_roster r ON r.neptun_code = u.neptun_code
@@ -583,7 +717,8 @@ const rosterProgrammesOf = async (db, userId) => (await db.query(
 
 module.exports = {
     NEPTUN_PATTERN, normalizeNeptun, normalizeEmail, normalizePersonName, checkPerson, rowRanges,
-    readRosterFile, resolveRosterProgrammes, planRoster, buildRosterPreview, applyRoster,
+    readRosterFile, resolveRosterProgrammes, planRoster, buildRosterPreview, applyRoster, findPossibleLeavers,
+    IMPORT_MODES, OPEN_APPLICATION_STATUSES,
     checkRosterEntry, addRosterEntry, lockRoster, currentSemesterId, eligibleProgrammes, rosterProgrammesOf,
     studentStanding, chooseProgramme, STANDING_REFUSALS,
 };
